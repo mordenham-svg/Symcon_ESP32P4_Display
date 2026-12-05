@@ -12,6 +12,7 @@
 #include "ui.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
+#include "schrift.h"
 #include "lvgl.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -94,86 +95,10 @@ static lv_color_t text_farbe_fuer(uint32_t hintergrund)
     return lv_color_hex((r * 299 + g * 587 + b * 114) / 1000 > 150 ? FARBE_TEXT_DUNKEL : FARBE_TEXT_HELL);
 }
 
-/* Die eingebauten Montserrat-Schriften kennen nur ASCII: Umlaute und Sonderzeichen ersetzen.
- * (Spaeter: eigene Schrift mit Latin-1 einbinden.) */
+/* Montserrat (TTF) kann Umlaute, °, € usw. direkt darstellen */
 static void text_anpassen(char *ziel, size_t n, const char *quelle)
 {
-    static const struct { const char *utf8; const char *ersatz; } tab[] = {
-        {"\xC3\xA4", "ae"}, {"\xC3\xB6", "oe"}, {"\xC3\xBC", "ue"},
-        {"\xC3\x84", "Ae"}, {"\xC3\x96", "Oe"}, {"\xC3\x9C", "Ue"},
-        {"\xC3\x9F", "ss"}, {"\xC2\xB0", ""},   {"\xC2\xB5", "u"},
-        {"\xE2\x82\xAC", "EUR"}, {"\xC2\xB2", "2"}, {"\xC2\xB3", "3"},
-    };
-    size_t o = 0;
-    while (*quelle && o + 1 < n) {
-        bool ersetzt = false;
-        if ((unsigned char)*quelle >= 0x80) {
-            for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++) {
-                size_t l = strlen(tab[i].utf8);
-                if (strncmp(quelle, tab[i].utf8, l) == 0) {
-                    for (const char *e = tab[i].ersatz; *e && o + 1 < n; e++) {
-                        ziel[o++] = *e;
-                    }
-                    quelle += l;
-                    ersetzt = true;
-                    break;
-                }
-            }
-            if (!ersetzt) {          /* unbekanntes Zeichen ueberspringen */
-                quelle++;
-                while (((unsigned char)*quelle & 0xC0) == 0x80) {
-                    quelle++;
-                }
-                continue;
-            }
-        } else {
-            ziel[o++] = *quelle++;
-        }
-    }
-    ziel[o] = 0;
-}
-
-/* Symbolnamen aus Symcon (Font-Awesome- bzw. klassische Namen) auf die
- * eingebauten LVGL-Symbole abbilden. Teilstring-Vergleich, Gross/Klein egal. */
-static const char *symbol_fuer(const char *name)
-{
-    static const struct { const char *teil; const char *sym; } tab[] = {
-        {"bulb", LV_SYMBOL_POWER}, {"light", LV_SYMBOL_POWER}, {"lamp", LV_SYMBOL_POWER},
-        {"power", LV_SYMBOL_POWER}, {"plug", LV_SYMBOL_POWER}, {"switch", LV_SYMBOL_POWER},
-        {"drop", LV_SYMBOL_TINT}, {"humid", LV_SYMBOL_TINT}, {"water", LV_SYMBOL_TINT},
-        {"tint", LV_SYMBOL_TINT}, {"music", LV_SYMBOL_AUDIO}, {"speaker", LV_SYMBOL_VOLUME_MAX},
-        {"volume", LV_SYMBOL_VOLUME_MAX}, {"play", LV_SYMBOL_PLAY}, {"pause", LV_SYMBOL_PAUSE},
-        {"stop", LV_SYMBOL_STOP}, {"shutter", LV_SYMBOL_DOWN}, {"blind", LV_SYMBOL_DOWN},
-        {"down", LV_SYMBOL_DOWN}, {"up", LV_SYMBOL_UP}, {"home", LV_SYMBOL_HOME},
-        {"house", LV_SYMBOL_HOME}, {"gear", LV_SYMBOL_SETTINGS}, {"setting", LV_SYMBOL_SETTINGS},
-        {"alert", LV_SYMBOL_WARNING}, {"warn", LV_SYMBOL_WARNING}, {"alarm", LV_SYMBOL_WARNING},
-        {"bell", LV_SYMBOL_BELL}, {"wifi", LV_SYMBOL_WIFI}, {"network", LV_SYMBOL_WIFI},
-        {"battery", LV_SYMBOL_BATTERY_FULL}, {"bolt", LV_SYMBOL_CHARGE}, {"energy", LV_SYMBOL_CHARGE},
-        {"electric", LV_SYMBOL_CHARGE}, {"flash", LV_SYMBOL_CHARGE}, {"motion", LV_SYMBOL_EYE_OPEN},
-        {"presence", LV_SYMBOL_EYE_OPEN}, {"eye", LV_SYMBOL_EYE_OPEN}, {"mail", LV_SYMBOL_ENVELOPE},
-        {"envelope", LV_SYMBOL_ENVELOPE}, {"refresh", LV_SYMBOL_REFRESH}, {"repeat", LV_SYMBOL_LOOP},
-        {"camera", LV_SYMBOL_IMAGE}, {"image", LV_SYMBOL_IMAGE}, {"video", LV_SYMBOL_VIDEO},
-        {"location", LV_SYMBOL_GPS}, {"gps", LV_SYMBOL_GPS}, {"check", LV_SYMBOL_OK},
-        {"ok", LV_SYMBOL_OK}, {"close", LV_SYMBOL_CLOSE}, {"xmark", LV_SYMBOL_CLOSE},
-        {"list", LV_SYMBOL_LIST}, {"menu", LV_SYMBOL_BARS}, {"bars", LV_SYMBOL_BARS},
-        {"trash", LV_SYMBOL_TRASH}, {"phone", LV_SYMBOL_CALL}, {"usb", LV_SYMBOL_USB},
-        {"bluetooth", LV_SYMBOL_BLUETOOTH}, {"plus", LV_SYMBOL_PLUS}, {"minus", LV_SYMBOL_MINUS},
-    };
-    if (!name || !name[0]) {
-        return NULL;
-    }
-    char klein[48];
-    size_t i = 0;
-    for (; name[i] && i < sizeof(klein) - 1; i++) {
-        klein[i] = (char)tolower((unsigned char)name[i]);
-    }
-    klein[i] = 0;
-    for (size_t j = 0; j < sizeof(tab) / sizeof(tab[0]); j++) {
-        if (strstr(klein, tab[j].teil)) {
-            return tab[j].sym;
-        }
-    }
-    return NULL;
+    strlcpy(ziel, quelle, n);
 }
 
 typedef struct {
@@ -183,10 +108,11 @@ typedef struct {
 static schriften_t schriften_fuer(int spalten, int zeilen)
 {
     int n = spalten > zeilen ? spalten : zeilen;
-    if (n <= 3) return (schriften_t){&lv_font_montserrat_48, &lv_font_montserrat_40, &lv_font_montserrat_28};
-    if (n <= 4) return (schriften_t){&lv_font_montserrat_40, &lv_font_montserrat_28, &lv_font_montserrat_20};
-    if (n <= 6) return (schriften_t){&lv_font_montserrat_28, &lv_font_montserrat_20, &lv_font_montserrat_16};
-    return (schriften_t){&lv_font_montserrat_20, &lv_font_montserrat_16, &lv_font_montserrat_12};
+    if (n <= 2) return (schriften_t){schrift_symbol(72), schrift_text(48), schrift_text(32)};
+    if (n <= 3) return (schriften_t){schrift_symbol(60), schrift_text(40), schrift_text(28)};
+    if (n <= 4) return (schriften_t){schrift_symbol(44), schrift_text(30), schrift_text(22)};
+    if (n <= 6) return (schriften_t){schrift_symbol(30), schrift_text(22), schrift_text(16)};
+    return (schriften_t){schrift_symbol(22), schrift_text(16), schrift_text(13)};
 }
 
 /* ------------------------------------------------------------------ Kacheln */
@@ -266,11 +192,11 @@ static void dialog_oeffnen(int id)
     text_anpassen(t, sizeof(t), k->text);
     lv_obj_t *titel = lv_label_create(p);
     lv_label_set_text(titel, t);
-    lv_obj_set_style_text_font(titel, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(titel, schrift_text(28), 0);
     lv_obj_set_style_text_color(titel, lv_color_hex(FARBE_TEXT_HELL), 0);
 
     lv_obj_t *wert = lv_label_create(p);
-    lv_obj_set_style_text_font(wert, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(wert, schrift_text(48), 0);
     lv_obj_set_style_text_color(wert, lv_color_hex(FARBE_TEXT_HELL), 0);
 
     lv_obj_t *regler = lv_slider_create(p);
@@ -292,7 +218,7 @@ static void dialog_oeffnen(int id)
     lv_obj_add_event_cb(ok, dialog_ok_event, LV_EVENT_CLICKED, NULL);
     lv_obj_t *ok_lbl = lv_label_create(ok);
     lv_label_set_text(ok_lbl, "OK");
-    lv_obj_set_style_text_font(ok_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(ok_lbl, schrift_text(28), 0);
     lv_obj_set_style_text_color(ok_lbl, text_farbe_fuer(k->farbe_an), 0);
     lv_obj_center(ok_lbl);
 }
@@ -359,8 +285,8 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
         lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
     }
 
-    const char *sym = symbol_fuer(text(kj, "icon"));
-    if (sym) {
+    char sym[5];
+    if (schrift_symbol_utf8(text(kj, "icon"), sym)) {
         k->icon_lbl = lv_label_create(o);
         lv_label_set_text(k->icon_lbl, sym);
         lv_obj_set_style_text_font(k->icon_lbl, f.icon, 0);
@@ -387,7 +313,7 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
 static lv_obj_t *statuszeile(lv_obj_t *eltern)
 {
     lv_obj_t *l = lv_label_create(eltern);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(l, schrift_text(16), 0);
     lv_obj_set_style_text_color(l, lv_color_hex(FARBE_TEXT_LEISE), 0);
     lv_label_set_text(l, "");
     if (s_status_anzahl < (int)(sizeof(s_status_lbl) / sizeof(s_status_lbl[0]))) {
@@ -418,7 +344,7 @@ void ui_erstellen(void)
     s_warte_lbl = lv_label_create(scr);
     lv_label_set_text(s_warte_lbl, "Warte auf Konfiguration\naus IP-Symcon ...");
     lv_obj_set_style_text_align(s_warte_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(s_warte_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(s_warte_lbl, schrift_text(28), 0);
     lv_obj_set_style_text_color(s_warte_lbl, lv_color_hex(FARBE_TEXT_HELL), 0);
     statuszeile(scr);
 
@@ -496,7 +422,7 @@ void ui_konfig_uebernehmen(const char *json)
         }
         lv_obj_t *tl = lv_label_create(kopf);
         lv_label_set_text(tl, titel);
-        lv_obj_set_style_text_font(tl, &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_font(tl, schrift_text(28), 0);
         lv_obj_set_style_text_color(tl, lv_color_hex(FARBE_TEXT_HELL), 0);
         statuszeile(kopf);
 

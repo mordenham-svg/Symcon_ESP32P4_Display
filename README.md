@@ -46,9 +46,11 @@ Funktionen:
 - Radar LD2410C: Hintergrundbeleuchtung blendet bei Annäherung ein, nach der Nachlaufzeit aus; Anwesenheit wird an Symcon gemeldet
 - Im Ruhezustand weckt die erste Berührung nur das Display, ohne eine Kachel auszulösen
 
-Einschränkungen im aktuellen Stand:
-- Die eingebauten Schriften kennen nur ASCII: Umlaute werden als ae/oe/ue angezeigt, das Gradzeichen entfällt.
-- Symbole: nur die eingebauten LVGL-Symbole, Symcon-Symbolnamen werden darauf abgebildet. Nicht zuordenbare Symbole werden weggelassen.
+Schriften und Symbole:
+- Text in **Montserrat** (TTF, zur Laufzeit gerendert) – Umlaute, °, € usw. werden korrekt angezeigt.
+- Symbole aus **Font Awesome 6 Free (Solid)**, rund 2000 Namen inkl. Aliasse. Das Symbol im Modul wird über seinen Font-Awesome-Namen gefunden (z. B. `lightbulb`, `temperature-half`, `droplet`); klassische Symcon-Namen wie `Bulb`, `Temperature`, `Shutter` werden zugeordnet. Symbole, die es nur in Font Awesome Pro gibt, werden weggelassen (Warnung im Log).
+- Die Symboltabelle `firmware/main/fa_symbole.h` wird mit `firmware/werkzeuge/fa_tabelle.py` aus `metadata/icons.json` von Font Awesome erzeugt.
+- Lizenzen: Montserrat – SIL Open Font License 1.1, Font Awesome Free – Font: SIL OFL 1.1, Symbole: CC BY 4.0 (siehe `firmware/main/schriften/`).
 
 ### Bauen mit VS Code
 
