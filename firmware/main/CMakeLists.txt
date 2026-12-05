@@ -1,4 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "radar_ld2410.c" "steuerung.c" "ui.c"
+    SRCS "main.c" "radar_ld2410.c" "ui.c" "wlan.c" "mqtt_anbindung.c"
     INCLUDE_DIRS "."
-    REQUIRES esp_driver_uart esp_driver_gpio esp_timer nvs_flash)
+    REQUIRES esp_driver_uart esp_driver_gpio esp_timer nvs_flash
+             esp_wifi esp_netif esp_event mqtt json)

@@ -40,13 +40,59 @@ Mit `teil = "schnitt"` lassen sich Rastung und Abstände im Querschnitt prüfen.
 
 `firmware/` – ESP-IDF 5.5 + LVGL 9, Board-Paket `waveshare/esp32_p4_wifi6_touch_lcd_5`.
 
-Stand: Grundfirmware (Display, Touch, zwei Platzhalter-Taster, Radar LD2410C, Hintergrundbeleuchtung blendet bei Annäherung ein und nach 30 s ohne Person aus). Die Anbindung an IP-Symcon folgt.
+Funktionen:
+- WLAN über den ESP32-C6 auf dem Board, MQTT zum MQTT-Server von IP-Symcon
+- Oberfläche wird komplett vom Symcon-Modul vorgegeben (Seiten, Raster, Kacheln, Farben, Symbole)
+- Radar LD2410C: Hintergrundbeleuchtung blendet bei Annäherung ein, nach der Nachlaufzeit aus; Anwesenheit wird an Symcon gemeldet
+- Im Ruhezustand weckt die erste Berührung nur das Display, ohne eine Kachel auszulösen
+
+Einschränkungen im aktuellen Stand:
+- Die eingebauten Schriften kennen nur ASCII: Umlaute werden als ae/oe/ue angezeigt, das Gradzeichen entfällt.
+- Symbole: nur die eingebauten LVGL-Symbole, Symcon-Symbolnamen werden darauf abgebildet. Nicht zuordenbare Symbole werden weggelassen.
 
 ### Bauen mit VS Code
 
 1. Ordner `firmware` in VS Code öffnen (ESP-IDF-Extension, ESP-IDF 5.5).
 2. Ziel `esp32p4` wählen, dann *Build*, *Flash* und *Monitor*.
-3. Einstellungen unter *SDK Configuration Editor* → **Wanddisplay** (Pins, Entfernung, Nachlaufzeit, Helligkeit, Drehung um 180°).
+3. Einstellungen unter *SDK Configuration Editor* → **Wanddisplay**:
+   - **WLAN und MQTT:** SSID, Passwort, Adresse des Symcon-MQTT-Servers (`mqtt://IP:1883`), Topic des Displays
+   - Radar-Pins, Entfernung, Nachlaufzeit, Helligkeit, Drehung um 180° (Nachlaufzeit, Helligkeit und Entfernung werden vom Symcon-Modul überschrieben)
+
+## IP-Symcon-Modul
+
+Ordner `Wanddisplay/` (IP-Symcon 8).
+
+### Installation
+
+1. In Symcon eine Instanz **MQTT Server** anlegen (Port 1883), falls noch keine existiert.
+2. *Module Control* → Hinzufügen → `https://github.com/mordenham-svg/Display_5Zoll_Wand`
+3. Instanz **Wanddisplay** anlegen; sie hängt sich an den MQTT Server.
+4. Im Modul dasselbe Topic eintragen wie im Display (Standard `wanddisplay/display1`).
+
+### Konfiguration im Modul
+
+- **Seiten:** Name, Spalten und Zeilen (2–8). Auf dem Display wird zwischen den Seiten gewischt.
+- **Kacheln:** Seite, Spalte, Zeile, Breite/Höhe in Zellen, Typ, Beschriftung, Variable, Skript, Symbol, Farbe, Farbe aktiv, Min/Max.
+
+| Typ | Verhalten |
+|---|---|
+| Schalter | Antippen schaltet die Bool-Variable um (über deren Aktion), Farbe aktiv bei „an“ |
+| Anzeige | Zeigt den formatierten Wert der Variable (z. B. „21,5 °C“) |
+| Taster/Skript | Startet das Skript (`$_IPS['KACHEL']` = Kachel-ID) oder setzt die Variable auf true |
+| Dimmer/Wert | Antippen öffnet einen Schieberegler (Min–Max), der Wert geht an die Aktion der Variable |
+
+Änderungen an den Variablen gehen sofort ans Display. Das Modul legt außerdem die Variablen **Online** und **Anwesenheit** (Radar) an.
+
+### MQTT-Topics
+
+| Topic | Richtung | Inhalt |
+|---|---|---|
+| `<topic>/config` | Symcon → Display | Konfiguration (JSON, retained) |
+| `<topic>/wert/<id>` | Symcon → Display | `{"t":"21,5 °C","v":21.5,"an":true}` |
+| `<topic>/aktion/<id>` | Display → Symcon | `toggle`, `1` oder Zahl |
+| `<topic>/hallo` | Display → Symcon | Display verbunden, Modul sendet alles neu |
+| `<topic>/status` | Display → Symcon | `online` / `offline` (Last Will) |
+| `<topic>/anwesenheit` | Display → Symcon | `1` / `0` |
 
 Unter Windows den Projektordner nicht zu tief verschachteln: ESP-IDF scheitert an Pfaden über 260 Zeichen.
 

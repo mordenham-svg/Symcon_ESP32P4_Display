@@ -1,10 +1,10 @@
 /*
- * Wanddisplay – Grundfirmware
- *  Waveshare ESP32-P4-WIFI6-Touch-LCD-5 + HLK-LD2410C
+ * Wanddisplay
+ *  Waveshare ESP32-P4-WIFI6-Touch-LCD-5 + HLK-LD2410C, angebunden an IP-Symcon (MQTT)
  *
- *  - LVGL-Oberflaeche mit zwei Lichttastern
- *  - Radar erkennt Personen -> Hintergrundbeleuchtung blendet ein
- *  - nach CONFIG_WD_TIMEOUT_S ohne Person und ohne Beruehrung blendet sie aus
+ *  - Oberflaeche (Seiten, Raster, Kacheln) kommt vom Symcon-Modul "Wanddisplay"
+ *  - Radar erkennt Personen -> Hintergrundbeleuchtung blendet ein, Meldung an Symcon
+ *  - nach der Nachlaufzeit ohne Person und ohne Beruehrung blendet sie aus
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -15,13 +15,22 @@
 #include "bsp/esp-bsp.h"
 #include "bsp/display.h"
 
+#include "einstellungen.h"
+#include "mqtt_anbindung.h"
 #include "radar_ld2410.h"
-#include "steuerung.h"
 #include "ui.h"
+#include "wlan.h"
 
 static const char *TAG = "wanddisplay";
 
 #define TAKT_MS 20
+
+einstellungen_t g_einst = {
+    .timeout_s = CONFIG_WD_TIMEOUT_S,
+    .hell_an   = CONFIG_WD_HELL_AN,
+    .hell_ruhe = CONFIG_WD_HELL_RUHE,
+    .radar_cm  = CONFIG_WD_RADAR_MAX_CM,
+};
 
 static void nvs_starten(void)
 {
@@ -36,21 +45,20 @@ static void nvs_starten(void)
 static bool person_da(const radar_daten_t *r)
 {
     if (r->daten_ok) {
-        return r->zustand != RADAR_KEIN_ZIEL && r->abstand_cm <= CONFIG_WD_RADAR_MAX_CM;
+        return r->zustand != RADAR_KEIN_ZIEL && r->abstand_cm <= g_einst.radar_cm;
     }
     return r->out_pin;   /* Rueckfall: nur der OUT-Pin ist angeschlossen */
 }
 
-/* Steuert die Helligkeit: Einblenden bei Person/Beruehrung, Ausblenden nach Timeout */
+/* Helligkeit, Anwesenheit und Statuszeile */
 static void anzeige_task(void *arg)
 {
-    const int schritte = CONFIG_WD_FADE_MS / TAKT_MS > 0 ? CONFIG_WD_FADE_MS / TAKT_MS : 1;
-    const float schritt = (float)(CONFIG_WD_HELL_AN - CONFIG_WD_HELL_RUHE) / schritte;
-
-    float hell = CONFIG_WD_HELL_AN;
+    float hell = g_einst.hell_an;
     int gesetzt = -1;
     int64_t letzte_aktivitaet = esp_timer_get_time();
     bool war_aktiv = true;
+    bool war_da = false;
+    bool war_mqtt = false;
     int zaehler = 0;
 
     while (true) {
@@ -58,12 +66,20 @@ static void anzeige_task(void *arg)
         radar_lesen(&r);
         bool da = person_da(&r);
 
+        /* Anwesenheit an Symcon melden (bei Aenderung und nach Neuverbindung) */
+        bool mqtt = mqtt_verbunden();
+        if (mqtt && (da != war_da || !war_mqtt)) {
+            mqtt_anwesenheit(da);
+        }
+        war_da = da;
+        war_mqtt = mqtt;
+
         uint32_t inaktiv_ms = UINT32_MAX;
         if (bsp_display_lock(100)) {
             inaktiv_ms = lv_display_get_inactive_time(NULL);
             if (++zaehler >= 500 / TAKT_MS) {          /* Statuszeile 2x pro Sekunde */
                 zaehler = 0;
-                ui_radar_anzeigen(&r, da);
+                ui_status_anzeigen(wlan_verbunden(), mqtt, &r, da);
             }
             bsp_display_unlock();
         }
@@ -72,7 +88,7 @@ static void anzeige_task(void *arg)
         if (da || inaktiv_ms < TAKT_MS * 5) {
             letzte_aktivitaet = jetzt;
         }
-        bool aktiv = (jetzt - letzte_aktivitaet) < (int64_t)CONFIG_WD_TIMEOUT_S * 1000000;
+        bool aktiv = (jetzt - letzte_aktivitaet) < (int64_t)g_einst.timeout_s * 1000000;
 
         if (aktiv != war_aktiv) {
             ESP_LOGI(TAG, "Anzeige %s", aktiv ? "an" : "in Ruhe");
@@ -84,7 +100,12 @@ static void anzeige_task(void *arg)
         }
 
         /* sanft ueberblenden */
-        float ziel = aktiv ? CONFIG_WD_HELL_AN : CONFIG_WD_HELL_RUHE;
+        int schritte = CONFIG_WD_FADE_MS / TAKT_MS > 0 ? CONFIG_WD_FADE_MS / TAKT_MS : 1;
+        float schritt = (float)(g_einst.hell_an - g_einst.hell_ruhe) / schritte;
+        if (schritt < 0.5f) {
+            schritt = 0.5f;
+        }
+        float ziel = aktiv ? g_einst.hell_an : g_einst.hell_ruhe;
         if (hell < ziel) {
             hell = (hell + schritt > ziel) ? ziel : hell + schritt;
         } else if (hell > ziel) {
@@ -118,9 +139,7 @@ void app_main(void)
         },
     };
     bsp_display_start_with_config(&cfg);
-    bsp_display_brightness_set(CONFIG_WD_HELL_AN);
-
-    steuerung_init();
+    bsp_display_brightness_set(g_einst.hell_an);
 
     bsp_display_lock(-1);
     ui_erstellen();
@@ -128,6 +147,9 @@ void app_main(void)
 
     radar_start();
     xTaskCreate(anzeige_task, "anzeige", 4096, NULL, 4, NULL);
+
+    wlan_start();
+    mqtt_start();
 
     ESP_LOGI(TAG, "gestartet");
 }

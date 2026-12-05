@@ -1,0 +1,161 @@
+#include <string.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include "mqtt_anbindung.h"
+#include "mqtt_client.h"
+#include "esp_log.h"
+#include "esp_heap_caps.h"
+#include "cJSON.h"
+#include "bsp/esp-bsp.h"
+#include "ui.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "mqtt";
+
+#define MAX_NACHRICHT (96 * 1024)   /* Konfiguration mit vielen Kacheln */
+
+static esp_mqtt_client_handle_t s_client;
+static volatile bool s_verbunden;
+static char s_topic_status[96];
+static char *s_puffer;              /* PSRAM, setzt gestueckelte Nachrichten zusammen */
+static char s_topic_akt[128];
+static bool s_verwerfen;
+
+static void topic(char *out, size_t n, const char *rest)
+{
+    snprintf(out, n, "%s/%s", CONFIG_WD_TOPIC, rest);
+}
+
+static void wert_auswerten(int id, const char *json)
+{
+    cJSON *w = cJSON_Parse(json);
+    if (!w) {
+        return;
+    }
+    const cJSON *t = cJSON_GetObjectItem(w, "t");
+    const cJSON *v = cJSON_GetObjectItem(w, "v");
+    const cJSON *an = cJSON_GetObjectItem(w, "an");
+    if (bsp_display_lock(1000)) {
+        ui_wert_setzen(id, cJSON_IsString(t) ? t->valuestring : "",
+                       cJSON_IsTrue(an), cJSON_IsNumber(v) ? (float)v->valuedouble : 0.0f);
+        bsp_display_unlock();
+    }
+    cJSON_Delete(w);
+}
+
+static void nachricht(const char *top, const char *daten)
+{
+    size_t bl = strlen(CONFIG_WD_TOPIC);
+    if (strncmp(top, CONFIG_WD_TOPIC, bl) != 0 || top[bl] != '/') {
+        return;
+    }
+    const char *rest = top + bl + 1;
+    if (strcmp(rest, "config") == 0) {
+        ESP_LOGI(TAG, "Konfiguration empfangen (%u Byte)", (unsigned)strlen(daten));
+        if (bsp_display_lock(2000)) {
+            ui_konfig_uebernehmen(daten);
+            bsp_display_unlock();
+        }
+    } else if (strncmp(rest, "wert/", 5) == 0) {
+        wert_auswerten(atoi(rest + 5), daten);
+    }
+}
+
+static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_daten)
+{
+    esp_mqtt_event_handle_t ev = ev_daten;
+    char t[128];
+
+    switch ((esp_mqtt_event_id_t)id) {
+    case MQTT_EVENT_CONNECTED:
+        ESP_LOGI(TAG, "verbunden");
+        s_verbunden = true;
+        topic(t, sizeof(t), "config");
+        esp_mqtt_client_subscribe(s_client, t, 1);
+        topic(t, sizeof(t), "wert/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
+        topic(t, sizeof(t), "hallo");
+        esp_mqtt_client_publish(s_client, t, "1", 0, 1, 0);
+        break;
+
+    case MQTT_EVENT_DISCONNECTED:
+        ESP_LOGW(TAG, "getrennt");
+        s_verbunden = false;
+        break;
+
+    case MQTT_EVENT_DATA:
+        /* grosse Nachrichten kommen in Stuecken; das Topic steht nur im ersten */
+        if (ev->current_data_offset == 0) {
+            int n = ev->topic_len < (int)sizeof(s_topic_akt) - 1 ? ev->topic_len : (int)sizeof(s_topic_akt) - 1;
+            memcpy(s_topic_akt, ev->topic, n);
+            s_topic_akt[n] = 0;
+            s_verwerfen = ev->total_data_len >= MAX_NACHRICHT;
+            if (s_verwerfen) {
+                ESP_LOGE(TAG, "Nachricht zu gross (%d Byte): %s", ev->total_data_len, s_topic_akt);
+            }
+        }
+        if (s_verwerfen) {
+            break;
+        }
+        memcpy(s_puffer + ev->current_data_offset, ev->data, ev->data_len);
+        if (ev->current_data_offset + ev->data_len >= ev->total_data_len) {
+            s_puffer[ev->total_data_len] = 0;
+            nachricht(s_topic_akt, s_puffer);
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
+void mqtt_start(void)
+{
+    s_puffer = heap_caps_malloc(MAX_NACHRICHT, MALLOC_CAP_SPIRAM);
+    topic(s_topic_status, sizeof(s_topic_status), "status");
+
+    esp_mqtt_client_config_t cfg = {
+        .broker.address.uri = CONFIG_WD_MQTT_URI,
+        .credentials.username = strlen(CONFIG_WD_MQTT_USER) ? CONFIG_WD_MQTT_USER : NULL,
+        .credentials.authentication.password = strlen(CONFIG_WD_MQTT_PASS) ? CONFIG_WD_MQTT_PASS : NULL,
+        .session.last_will = {
+            .topic = s_topic_status,
+            .msg = "offline",
+            .qos = 1,
+            .retain = 1,
+        },
+        .buffer.size = 8192,
+        .task.stack_size = 8192,
+    };
+    s_client = esp_mqtt_client_init(&cfg);
+    esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, ereignis, NULL);
+    esp_mqtt_client_start(s_client);
+    ESP_LOGI(TAG, "Server %s, Topic %s", CONFIG_WD_MQTT_URI, CONFIG_WD_TOPIC);
+}
+
+bool mqtt_verbunden(void)
+{
+    return s_verbunden;
+}
+
+void mqtt_aktion(int kachel_id, const char *wert)
+{
+    if (!s_verbunden) {
+        return;
+    }
+    char t[128], rest[24];
+    snprintf(rest, sizeof(rest), "aktion/%d", kachel_id);
+    topic(t, sizeof(t), rest);
+    esp_mqtt_client_enqueue(s_client, t, wert, 0, 1, 0, true);
+}
+
+void mqtt_anwesenheit(bool da)
+{
+    if (!s_verbunden) {
+        return;
+    }
+    char t[128];
+    topic(t, sizeof(t), "anwesenheit");
+    esp_mqtt_client_enqueue(s_client, t, da ? "1" : "0", 0, 1, 1, true);
+}

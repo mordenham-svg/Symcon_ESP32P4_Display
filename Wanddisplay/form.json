@@ -1,0 +1,143 @@
+{
+    "elements": [
+        {
+            "type": "ExpansionPanel",
+            "caption": "Verbindung",
+            "expanded": true,
+            "items": [
+                {
+                    "type": "ValidationTextBox",
+                    "name": "Topic",
+                    "caption": "MQTT-Topic des Displays (wie im Display eingestellt)"
+                },
+                {
+                    "type": "CheckBox",
+                    "name": "Latin1Datenfluss",
+                    "caption": "Umlaute über Symcon-Datenfluss umkodieren (Standard: an)"
+                }
+            ]
+        },
+        {
+            "type": "ExpansionPanel",
+            "caption": "Anzeige",
+            "items": [
+                {
+                    "type": "NumberSpinner",
+                    "name": "Timeout",
+                    "caption": "Nachlaufzeit ohne Person",
+                    "suffix": "s",
+                    "minimum": 5,
+                    "maximum": 3600
+                },
+                {
+                    "type": "NumberSpinner",
+                    "name": "HelligkeitAn",
+                    "caption": "Helligkeit aktiv",
+                    "suffix": "%",
+                    "minimum": 1,
+                    "maximum": 100
+                },
+                {
+                    "type": "NumberSpinner",
+                    "name": "HelligkeitRuhe",
+                    "caption": "Helligkeit in Ruhe (0 = aus)",
+                    "suffix": "%",
+                    "minimum": 0,
+                    "maximum": 100
+                },
+                {
+                    "type": "NumberSpinner",
+                    "name": "Radarweite",
+                    "caption": "Radar: Person erkannt bis",
+                    "suffix": "cm",
+                    "minimum": 30,
+                    "maximum": 600
+                }
+            ]
+        },
+        {
+            "type": "List",
+            "name": "Seiten",
+            "caption": "Seiten (Wischen zum Wechseln)",
+            "rowCount": 4,
+            "add": true,
+            "delete": true,
+            "changeOrder": true,
+            "columns": [
+                {
+                    "caption": "Name",
+                    "name": "Name",
+                    "width": "auto",
+                    "add": "Seite",
+                    "edit": { "type": "ValidationTextBox" }
+                },
+                {
+                    "caption": "Spalten",
+                    "name": "Spalten",
+                    "width": "100px",
+                    "add": 2,
+                    "edit": { "type": "NumberSpinner", "minimum": 2, "maximum": 8 }
+                },
+                {
+                    "caption": "Zeilen",
+                    "name": "Zeilen",
+                    "width": "100px",
+                    "add": 3,
+                    "edit": { "type": "NumberSpinner", "minimum": 2, "maximum": 8 }
+                }
+            ]
+        },
+        {
+            "type": "List",
+            "name": "Kacheln",
+            "caption": "Kacheln (Seite, Spalte und Zeile beginnen bei 1)",
+            "rowCount": 12,
+            "add": true,
+            "delete": true,
+            "changeOrder": true,
+            "columns": [
+                { "caption": "Seite", "name": "Seite", "width": "70px", "add": 1,
+                  "edit": { "type": "NumberSpinner", "minimum": 1, "maximum": 16 } },
+                { "caption": "Spalte", "name": "Spalte", "width": "70px", "add": 1,
+                  "edit": { "type": "NumberSpinner", "minimum": 1, "maximum": 8 } },
+                { "caption": "Zeile", "name": "Zeile", "width": "70px", "add": 1,
+                  "edit": { "type": "NumberSpinner", "minimum": 1, "maximum": 8 } },
+                { "caption": "Breite", "name": "Breite", "width": "70px", "add": 1,
+                  "edit": { "type": "NumberSpinner", "minimum": 1, "maximum": 8 } },
+                { "caption": "Höhe", "name": "Hoehe", "width": "70px", "add": 1,
+                  "edit": { "type": "NumberSpinner", "minimum": 1, "maximum": 8 } },
+                { "caption": "Typ", "name": "Typ", "width": "120px", "add": "schalter",
+                  "edit": { "type": "Select", "options": [
+                      { "caption": "Schalter", "value": "schalter" },
+                      { "caption": "Anzeige", "value": "anzeige" },
+                      { "caption": "Taster/Skript", "value": "taster" },
+                      { "caption": "Dimmer/Wert", "value": "dimmer" }
+                  ] } },
+                { "caption": "Beschriftung", "name": "Text", "width": "160px", "add": "",
+                  "edit": { "type": "ValidationTextBox" } },
+                { "caption": "Variable", "name": "Variable", "width": "200px", "add": 0,
+                  "edit": { "type": "SelectVariable" } },
+                { "caption": "Skript (Taster)", "name": "Skript", "width": "200px", "add": 0,
+                  "edit": { "type": "SelectScript" } },
+                { "caption": "Symbol", "name": "Symbol", "width": "120px", "add": "",
+                  "edit": { "type": "SelectIcon" } },
+                { "caption": "Farbe", "name": "Farbe", "width": "90px", "add": -1,
+                  "edit": { "type": "SelectColor", "allowTransparent": true } },
+                { "caption": "Farbe aktiv", "name": "FarbeAktiv", "width": "90px", "add": -1,
+                  "edit": { "type": "SelectColor", "allowTransparent": true } },
+                { "caption": "Min", "name": "Min", "width": "70px", "add": 0,
+                  "edit": { "type": "NumberSpinner", "digits": 1 } },
+                { "caption": "Max", "name": "Max", "width": "70px", "add": 100,
+                  "edit": { "type": "NumberSpinner", "digits": 1 } }
+            ]
+        }
+    ],
+    "actions": [
+        {
+            "type": "Button",
+            "caption": "Konfiguration jetzt an das Display senden",
+            "onClick": "WD_Senden($id);"
+        }
+    ],
+    "status": []
+}

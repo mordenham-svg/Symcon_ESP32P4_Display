@@ -3,10 +3,19 @@
 #include "radar_ld2410.h"
 
 /* Alle Funktionen nur mit gehaltenem bsp_display_lock() aufrufen. */
+
+/* Startbildschirm "Warte auf Konfiguration" */
 void ui_erstellen(void);
-void ui_radar_anzeigen(const radar_daten_t *r, bool anwesend);
-void ui_licht_setzen(int kanal, bool an);
+
+/* Baut die Seiten und Kacheln aus der JSON-Konfiguration von Symcon neu auf. */
+void ui_konfig_uebernehmen(const char *json);
+
+/* Neuer Wert einer Kachel (Text wie in Symcon formatiert, Zustand, Rohwert). */
+void ui_wert_setzen(int id, const char *text, bool an, float wert);
+
+/* Statuszeile: WLAN/MQTT/Radar */
+void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);
 
 /* Sperre: im Ruhezustand weckt die erste Beruehrung nur das Display,
- * ohne einen Taster auszuloesen. */
+ * ohne eine Kachel auszuloesen. */
 void ui_sperre(bool aktiv);

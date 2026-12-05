@@ -1,5 +1,35 @@
 menu "Wanddisplay"
 
+    menu "WLAN und MQTT (IP-Symcon)"
+        config WD_WLAN_SSID
+            string "WLAN-Name (SSID)"
+            default "MeinWLAN"
+
+        config WD_WLAN_PASS
+            string "WLAN-Passwort"
+            default ""
+
+        config WD_MQTT_URI
+            string "MQTT-Server (IP-Symcon)"
+            default "mqtt://192.168.1.10:1883"
+            help
+                Adresse des MQTT-Servers in IP-Symcon, z. B. mqtt://192.168.1.10:1883
+
+        config WD_MQTT_USER
+            string "MQTT-Benutzer (leer = keiner)"
+            default ""
+
+        config WD_MQTT_PASS
+            string "MQTT-Passwort"
+            default ""
+
+        config WD_TOPIC
+            string "Topic dieses Displays"
+            default "wanddisplay/display1"
+            help
+                Muss im Symcon-Modul "Wanddisplay" genauso eingetragen sein.
+    endmenu
+
     menu "Radar HLK-LD2410C"
         config WD_RADAR_UART_NUM
             int "UART-Nummer"
