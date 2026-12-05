@@ -13,6 +13,7 @@
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
 #include "schrift.h"
+#include "einrichtung.h"
 #include "lvgl.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -55,6 +56,7 @@ static wert_t   *s_wert;       /* letzter Wert je ID (kommt evtl. vor der Konfig
 static int32_t  *s_dsc[MAX_SEITEN * 2];
 static lv_obj_t *s_status_lbl[MAX_SEITEN + 1];
 static int       s_status_anzahl;
+static lv_obj_t *s_haupt;      /* Bildschirm mit den Seiten */
 static lv_obj_t *s_warte_lbl;
 static lv_obj_t *s_sperre;
 static lv_obj_t *s_dialog;
@@ -310,6 +312,28 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
 
 /* ------------------------------------------------------------------ Aufbau */
 
+/* Kopfzeile 3 s gedrueckt halten -> Einrichtung */
+static void kopf_event(lv_event_t *e)
+{
+    static uint32_t start;
+    static bool ausgeloest;
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        start = lv_tick_get();
+        ausgeloest = false;
+    } else if (code == LV_EVENT_PRESSING && !ausgeloest && lv_tick_elaps(start) > 3000) {
+        ausgeloest = true;
+        lv_indev_wait_release(lv_indev_active());
+        einrichtung_oeffnen(true);
+    }
+}
+
+static void einstellungen_event(lv_event_t *e)
+{
+    (void)e;
+    einrichtung_oeffnen(true);
+}
+
 static lv_obj_t *statuszeile(lv_obj_t *eltern)
 {
     lv_obj_t *l = lv_label_create(eltern);
@@ -337,6 +361,7 @@ void ui_erstellen(void)
     s_wert = heap_caps_calloc(MAX_ID, sizeof(wert_t), MALLOC_CAP_SPIRAM);
 
     lv_obj_t *scr = lv_screen_active();
+    s_haupt = scr;
     lv_obj_set_style_bg_color(scr, lv_color_hex(FARBE_HINTERGRUND), 0);
     lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(scr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -347,6 +372,19 @@ void ui_erstellen(void)
     lv_obj_set_style_text_font(s_warte_lbl, schrift_text(28), 0);
     lv_obj_set_style_text_color(s_warte_lbl, lv_color_hex(FARBE_TEXT_HELL), 0);
     statuszeile(scr);
+
+    lv_obj_t *knopf = lv_button_create(scr);
+    lv_obj_set_size(knopf, 360, 96);
+    lv_obj_set_style_margin_top(knopf, 60, 0);
+    lv_obj_set_style_radius(knopf, 18, 0);
+    lv_obj_set_style_shadow_width(knopf, 0, 0);
+    lv_obj_set_style_bg_color(knopf, lv_color_hex(FARBE_KACHEL), 0);
+    lv_obj_add_event_cb(knopf, einstellungen_event, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *kl = lv_label_create(knopf);
+    lv_label_set_text(kl, LV_SYMBOL_SETTINGS "  Einrichtung");
+    lv_obj_set_style_text_font(kl, schrift_text(28), 0);
+    lv_obj_set_style_text_color(kl, lv_color_hex(FARBE_TEXT_HELL), 0);
+    lv_obj_center(kl);
 
     sperre_erstellen();
 }
@@ -369,7 +407,7 @@ void ui_konfig_uebernehmen(const char *json)
 
     /* alte Oberflaeche abbauen */
     dialog_schliessen();
-    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *scr = s_haupt;   /* nicht lv_screen_active(): evtl. ist die Einrichtung offen */
     lv_obj_clean(scr);
     s_warte_lbl = NULL;
     s_status_anzahl = 0;
@@ -413,6 +451,10 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_set_size(kopf, lv_pct(100), LV_SIZE_CONTENT);
         lv_obj_set_flex_flow(kopf, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(kopf, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_add_flag(kopf, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_pad_ver(kopf, 10, 0);
+        lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSING, NULL);
         char name[48], titel[64];
         text_anpassen(name, sizeof(name), text(sj, "name"));
         if (anzahl > 1) {
@@ -510,7 +552,13 @@ void ui_sperre(bool aktiv)
     if (aktiv) {
         dialog_schliessen();
         lv_obj_remove_flag(s_sperre, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_sperre);   /* auch ueber offenen Auswahllisten */
     } else {
         lv_obj_add_flag(s_sperre, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+lv_obj_t *ui_hauptbildschirm(void)
+{
+    return s_haupt;
 }

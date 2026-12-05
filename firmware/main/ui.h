@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include "radar_ld2410.h"
+#include "lvgl.h"
 
 /* Alle Funktionen nur mit gehaltenem bsp_display_lock() aufrufen. */
 
@@ -19,3 +20,6 @@ void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwes
 /* Sperre: im Ruhezustand weckt die erste Beruehrung nur das Display,
  * ohne eine Kachel auszuloesen. */
 void ui_sperre(bool aktiv);
+
+/* Bildschirm mit den Seiten (fuer die Rueckkehr aus der Einrichtung) */
+lv_obj_t *ui_hauptbildschirm(void);

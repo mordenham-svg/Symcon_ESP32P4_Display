@@ -1,6 +1,6 @@
 menu "Wanddisplay"
 
-    menu "WLAN und MQTT (IP-Symcon)"
+    menu "WLAN und MQTT (Vorbelegung der Einrichtungsseite)"
         config WD_WLAN_SSID
             string "WLAN-Name (SSID)"
             default "MeinWLAN"
@@ -9,11 +9,13 @@ menu "Wanddisplay"
             string "WLAN-Passwort"
             default ""
 
-        config WD_MQTT_URI
-            string "MQTT-Server (IP-Symcon)"
-            default "mqtt://192.168.1.10:1883"
-            help
-                Adresse des MQTT-Servers in IP-Symcon, z. B. mqtt://192.168.1.10:1883
+        config WD_MQTT_SERVER
+            string "MQTT-Server (IP-Symcon), IP oder Name"
+            default "192.168.1.10"
+
+        config WD_MQTT_PORT
+            int "MQTT-Port"
+            default 1883
 
         config WD_MQTT_USER
             string "MQTT-Benutzer (leer = keiner)"
@@ -76,8 +78,12 @@ menu "Wanddisplay"
             range 0 100
             default 0
 
+        config WD_FADE_AN_MS
+            int "Dauer des Einblendens beim Wecken (ms)"
+            default 150
+
         config WD_FADE_MS
-            int "Dauer des Ueberblendens (ms)"
+            int "Dauer des Ausblendens (ms)"
             default 600
     endmenu
 

@@ -8,7 +8,7 @@
 #include "cJSON.h"
 #include "bsp/esp-bsp.h"
 #include "ui.h"
-#include "sdkconfig.h"
+#include "zugang.h"
 
 static const char *TAG = "mqtt";
 
@@ -23,7 +23,7 @@ static bool s_verwerfen;
 
 static void topic(char *out, size_t n, const char *rest)
 {
-    snprintf(out, n, "%s/%s", CONFIG_WD_TOPIC, rest);
+    snprintf(out, n, "%s/%s", g_zugang.topic, rest);
 }
 
 static void wert_auswerten(int id, const char *json)
@@ -45,8 +45,8 @@ static void wert_auswerten(int id, const char *json)
 
 static void nachricht(const char *top, const char *daten)
 {
-    size_t bl = strlen(CONFIG_WD_TOPIC);
-    if (strncmp(top, CONFIG_WD_TOPIC, bl) != 0 || top[bl] != '/') {
+    size_t bl = strlen(g_zugang.topic);
+    if (strncmp(top, g_zugang.topic, bl) != 0 || top[bl] != '/') {
         return;
     }
     const char *rest = top + bl + 1;
@@ -115,10 +115,13 @@ void mqtt_start(void)
     s_puffer = heap_caps_malloc(MAX_NACHRICHT, MALLOC_CAP_SPIRAM);
     topic(s_topic_status, sizeof(s_topic_status), "status");
 
+    static char uri[128];
+    zugang_mqtt_uri(uri, sizeof(uri));
+
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri = CONFIG_WD_MQTT_URI,
-        .credentials.username = strlen(CONFIG_WD_MQTT_USER) ? CONFIG_WD_MQTT_USER : NULL,
-        .credentials.authentication.password = strlen(CONFIG_WD_MQTT_PASS) ? CONFIG_WD_MQTT_PASS : NULL,
+        .broker.address.uri = uri,
+        .credentials.username = g_zugang.mqtt_user[0] ? g_zugang.mqtt_user : NULL,
+        .credentials.authentication.password = g_zugang.mqtt_pass[0] ? g_zugang.mqtt_pass : NULL,
         .session.last_will = {
             .topic = s_topic_status,
             .msg = "offline",
@@ -131,7 +134,7 @@ void mqtt_start(void)
     s_client = esp_mqtt_client_init(&cfg);
     esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID, ereignis, NULL);
     esp_mqtt_client_start(s_client);
-    ESP_LOGI(TAG, "Server %s, Topic %s", CONFIG_WD_MQTT_URI, CONFIG_WD_TOPIC);
+    ESP_LOGI(TAG, "Server %s, Topic %s", uri, g_zugang.topic);
 }
 
 bool mqtt_verbunden(void)

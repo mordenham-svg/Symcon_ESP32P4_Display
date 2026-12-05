@@ -43,8 +43,21 @@ Mit `teil = "schnitt"` lassen sich Rastung und Abstände im Querschnitt prüfen.
 Funktionen:
 - WLAN über den ESP32-C6 auf dem Board, MQTT zum MQTT-Server von IP-Symcon
 - Oberfläche wird komplett vom Symcon-Modul vorgegeben (Seiten, Raster, Kacheln, Farben, Symbole)
-- Radar LD2410C: Hintergrundbeleuchtung blendet bei Annäherung ein, nach der Nachlaufzeit aus; Anwesenheit wird an Symcon gemeldet
-- Im Ruhezustand weckt die erste Berührung nur das Display, ohne eine Kachel auszulösen
+- **Einrichtungsseite** am Display: WLAN (mit Netzsuche) und MQTT-Server werden beim ersten Start direkt am Touchscreen eingetragen
+- **Aufwecken** durch das Radar (Annäherung) oder durch Berühren des Displays; schnelles Einblenden, nach der Nachlaufzeit sanftes Ausblenden. Die erste Berührung im Ruhezustand weckt nur und löst keine Kachel aus.
+- Anwesenheit (Radar) wird an Symcon gemeldet
+
+### Einrichtung am Display
+
+Beim ersten Start erscheint die Seite **Einrichtung**:
+
+- **WLAN:** Netz aus der Liste wählen (🔄 sucht erneut) oder den Namen eintippen, dann das Passwort
+- **MQTT-Server:** IP-Adresse von IP-Symcon, Port (1883), ggf. Benutzer und Passwort
+- **Topic:** muss genauso im Symcon-Modul stehen (Standard `wanddisplay/display1`)
+- *Speichern* schreibt die Daten in den Flash und startet das Display neu.
+
+Später wieder öffnen: **Kopfzeile 3 Sekunden gedrückt halten** oder auf dem Wartebildschirm *Einrichtung* tippen.
+Die Werte im *SDK Configuration Editor* sind nur die Vorbelegung dieser Seite. Gespeicherte Daten löschen: *Erase Flash* in VS Code.
 
 Schriften und Symbole:
 - Text in **Montserrat** (TTF, zur Laufzeit gerendert) – Umlaute, °, € usw. werden korrekt angezeigt.
@@ -56,9 +69,7 @@ Schriften und Symbole:
 
 1. Ordner `firmware` in VS Code öffnen (ESP-IDF-Extension, ESP-IDF 5.5).
 2. Ziel `esp32p4` wählen, dann *Build*, *Flash* und *Monitor*.
-3. Einstellungen unter *SDK Configuration Editor* → **Wanddisplay**:
-   - **WLAN und MQTT:** SSID, Passwort, Adresse des Symcon-MQTT-Servers (`mqtt://IP:1883`), Topic des Displays
-   - Radar-Pins, Entfernung, Nachlaufzeit, Helligkeit, Drehung um 180° (Nachlaufzeit, Helligkeit und Entfernung werden vom Symcon-Modul überschrieben)
+3. Optional unter *SDK Configuration Editor* → **Wanddisplay**: Radar-Pins, Entfernung, Nachlaufzeit, Helligkeit, Ein-/Ausblendzeit, Drehung um 180° (Nachlaufzeit, Helligkeit und Entfernung werden vom Symcon-Modul überschrieben). WLAN und MQTT werden am Display eingerichtet.
 
 ## IP-Symcon-Modul
 
