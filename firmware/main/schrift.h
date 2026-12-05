@@ -7,7 +7,7 @@
  *  - Montserrat Medium (mit Umlauten, °, €)
  *  - Font Awesome 6 Free Solid (Symbole)
  * Jede Groesse wird beim ersten Gebrauch erzeugt und danach wiederverwendet.
- * Nur mit gehaltenem bsp_display_lock() aufrufen.
+ * Nur mit gehaltenem anzeige_sperren() aufrufen.
  */
 const lv_font_t *schrift_text(int pixel);
 const lv_font_t *schrift_symbol(int pixel);

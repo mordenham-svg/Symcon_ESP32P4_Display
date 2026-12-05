@@ -7,6 +7,6 @@
  * (3 s gedrueckt halten) oder den Knopf auf dem Wartebildschirm.
  * Speichern schreibt ins NVS und startet das Display neu.
  *
- * Nur mit gehaltenem bsp_display_lock() aufrufen; WLAN muss gestartet sein.
+ * Nur mit gehaltenem anzeige_sperren() aufrufen; WLAN muss gestartet sein.
  */
 void einrichtung_oeffnen(bool abbrechen_moeglich);

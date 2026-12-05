@@ -7,6 +7,7 @@
 #include "esp_heap_caps.h"
 #include "cJSON.h"
 #include "bsp/esp-bsp.h"
+#include "anzeige_lock.h"
 #include "ui.h"
 #include "zugang.h"
 
@@ -35,10 +36,10 @@ static void wert_auswerten(int id, const char *json)
     const cJSON *t = cJSON_GetObjectItem(w, "t");
     const cJSON *v = cJSON_GetObjectItem(w, "v");
     const cJSON *an = cJSON_GetObjectItem(w, "an");
-    if (bsp_display_lock(1000)) {
+    if (anzeige_sperren(1000)) {
         ui_wert_setzen(id, cJSON_IsString(t) ? t->valuestring : "",
                        cJSON_IsTrue(an), cJSON_IsNumber(v) ? (float)v->valuedouble : 0.0f);
-        bsp_display_unlock();
+        anzeige_freigeben();
     }
     cJSON_Delete(w);
 }
@@ -52,9 +53,9 @@ static void nachricht(const char *top, const char *daten)
     const char *rest = top + bl + 1;
     if (strcmp(rest, "config") == 0) {
         ESP_LOGI(TAG, "Konfiguration empfangen (%u Byte)", (unsigned)strlen(daten));
-        if (bsp_display_lock(2000)) {
+        if (anzeige_sperren(2000)) {
             ui_konfig_uebernehmen(daten);
-            bsp_display_unlock();
+            anzeige_freigeben();
         }
     } else if (strncmp(rest, "wert/", 5) == 0) {
         wert_auswerten(atoi(rest + 5), daten);

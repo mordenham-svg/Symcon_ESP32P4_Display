@@ -13,6 +13,7 @@
 #include "esp_system.h"
 #include "esp_log.h"
 #include "bsp/esp-bsp.h"
+#include "anzeige_lock.h"
 
 static const char *TAG = "einrichtung";
 
@@ -192,7 +193,7 @@ static void meldung(const char *t, bool fehler)
 static void suche_fertig(const char *liste, int anzahl)
 {
     /* kommt aus der Such-Task */
-    if (!bsp_display_lock(3000)) {
+    if (!anzeige_sperren(3000)) {
         return;
     }
     if (s_dd) {
@@ -200,7 +201,7 @@ static void suche_fertig(const char *liste, int anzahl)
         lv_dropdown_set_text(s_dd, anzahl ? "Netz auswählen …" : "keine Netze gefunden");
         lv_label_set_text(s_such_lbl, LV_SYMBOL_REFRESH);
     }
-    bsp_display_unlock();
+    anzeige_freigeben();
 }
 
 static void suchen_event(lv_event_t *e)

@@ -3,7 +3,7 @@
 #include "radar_ld2410.h"
 #include "lvgl.h"
 
-/* Alle Funktionen nur mit gehaltenem bsp_display_lock() aufrufen. */
+/* Alle Funktionen nur mit gehaltenem anzeige_sperren() aufrufen. */
 
 /* Startbildschirm "Warte auf Konfiguration" */
 void ui_erstellen(void);

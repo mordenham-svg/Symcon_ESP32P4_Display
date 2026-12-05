@@ -16,6 +16,7 @@
 #include "nvs_flash.h"
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
+#include "anzeige_lock.h"
 #include "bsp/display.h"
 
 #include "einrichtung.h"
@@ -65,6 +66,7 @@ static void anzeige_task(void *arg)
     bool war_da = false;
     bool war_mqtt = false;
     int zaehler = 0;
+    int lock_fehler = 0;
 
     while (true) {
         radar_daten_t r;
@@ -80,13 +82,24 @@ static void anzeige_task(void *arg)
         war_mqtt = mqtt;
 
         uint32_t inaktiv_ms = UINT32_MAX;
-        if (bsp_display_lock(100)) {
+        if (!anzeige_sperren(100)) {
+            /* Diagnose: haengt die Oberflaeche? (jeder Fehlversuch dauert ~120 ms) */
+            if (++lock_fehler % 40 == 0) {
+                ESP_LOGW(TAG, "Oberflaeche seit ca. %d s blockiert", lock_fehler * (TAKT_MS + 100) / 1000);
+#if CONFIG_FREERTOS_USE_STATS_FORMATTING_FUNCTIONS
+                static char liste[1536];
+                vTaskList(liste);
+                printf("Task           Zust Prio Stack Nr Kern\n%s", liste);
+#endif
+            }
+        } else {
+            lock_fehler = 0;
             inaktiv_ms = lv_display_get_inactive_time(NULL);
             if (++zaehler >= 500 / TAKT_MS) {          /* Statuszeile 2x pro Sekunde */
                 zaehler = 0;
                 ui_status_anzeigen(wlan_verbunden(), mqtt, &r, da);
             }
-            bsp_display_unlock();
+            anzeige_freigeben();
         }
 
         /* Wecken: Person vom Radar erkannt oder Display beruehrt */
@@ -102,9 +115,9 @@ static void anzeige_task(void *arg)
 
         if (aktiv != war_aktiv) {
             ESP_LOGI(TAG, "Anzeige %s", aktiv ? "an" : "in Ruhe");
-            if (bsp_display_lock(100)) {
+            if (anzeige_sperren(100)) {
                 ui_sperre(!aktiv);   /* im Ruhezustand weckt die erste Beruehrung nur */
-                bsp_display_unlock();
+                anzeige_freigeben();
             }
             war_aktiv = aktiv;
         }
@@ -153,9 +166,9 @@ void app_main(void)
     bsp_display_start_with_config(&cfg);
     bsp_display_brightness_set(g_einst.hell_an);
 
-    bsp_display_lock(-1);
+    anzeige_sperren(-1);
     ui_erstellen();
-    bsp_display_unlock();
+    anzeige_freigeben();
 
     radar_start();
     xTaskCreate(anzeige_task, "anzeige", 4096, NULL, 4, NULL);
@@ -166,9 +179,10 @@ void app_main(void)
     } else {
         /* erster Start: WLAN nur fuer die Netzsuche, dann Einrichtungsseite */
         wlan_start("", "");
-        bsp_display_lock(-1);
+        ESP_LOGI(TAG, "oeffne Einrichtung");
+        anzeige_sperren(-1);
         einrichtung_oeffnen(false);
-        bsp_display_unlock();
+        anzeige_freigeben();
     }
 
     ESP_LOGI(TAG, "gestartet");
