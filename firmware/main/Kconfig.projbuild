@@ -1,0 +1,60 @@
+menu "Wanddisplay"
+
+    menu "Radar HLK-LD2410C"
+        config WD_RADAR_UART_NUM
+            int "UART-Nummer"
+            range 1 4
+            default 1
+
+        config WD_RADAR_RX_GPIO
+            int "GPIO ESP-RX (an TX des Radars)"
+            default 21
+
+        config WD_RADAR_TX_GPIO
+            int "GPIO ESP-TX (an RX des Radars)"
+            default 22
+
+        config WD_RADAR_OUT_GPIO
+            int "GPIO fuer OUT-Pin des Radars (-1 = nicht angeschlossen)"
+            default 24
+
+        config WD_RADAR_BAUD
+            int "Baudrate"
+            default 256000
+
+        config WD_RADAR_MAX_CM
+            int "Maximale Entfernung fuer 'jemand ist da' (cm)"
+            range 30 600
+            default 150
+            help
+                Nur Personen naeher als dieser Wert schalten das Display ein.
+                Wird nur ausgewertet, wenn die UART-Daten des Radars ankommen.
+    endmenu
+
+    menu "Hintergrundbeleuchtung"
+        config WD_TIMEOUT_S
+            int "Nachlaufzeit ohne Person/Beruehrung (s)"
+            default 30
+
+        config WD_HELL_AN
+            int "Helligkeit aktiv (%)"
+            range 1 100
+            default 100
+
+        config WD_HELL_RUHE
+            int "Helligkeit in Ruhe (%, 0 = aus)"
+            range 0 100
+            default 0
+
+        config WD_FADE_MS
+            int "Dauer des Ueberblendens (ms)"
+            default 600
+    endmenu
+
+    config WD_ROTATE_180
+        bool "Anzeige um 180 Grad drehen"
+        default n
+        help
+            Einschalten, falls das Bild im Gehaeuse auf dem Kopf steht.
+
+endmenu

@@ -36,4 +36,32 @@ Druck: PETG oder ASA, Gehäuse mit der Front nach unten.
 
 Mit `teil = "schnitt"` lassen sich Rastung und Abstände im Querschnitt prüfen.
 
+## Firmware
+
+`firmware/` – ESP-IDF 5.5 + LVGL 9, Board-Paket `waveshare/esp32_p4_wifi6_touch_lcd_5`.
+
+Stand: Grundfirmware (Display, Touch, zwei Platzhalter-Taster, Radar LD2410C, Hintergrundbeleuchtung blendet bei Annäherung ein und nach 30 s ohne Person aus). Die Anbindung an IP-Symcon folgt.
+
+### Bauen mit VS Code
+
+1. Ordner `firmware` in VS Code öffnen (ESP-IDF-Extension, ESP-IDF 5.5).
+2. Ziel `esp32p4` wählen, dann *Build*, *Flash* und *Monitor*.
+3. Einstellungen unter *SDK Configuration Editor* → **Wanddisplay** (Pins, Entfernung, Nachlaufzeit, Helligkeit, Drehung um 180°).
+
+Unter Windows den Projektordner nicht zu tief verschachteln: ESP-IDF scheitert an Pfaden über 260 Zeichen.
+
+Chip-Revision: Standard ist ESP32-P4 Rev. 3.x. Bei älteren Boards (Rev. 1.x) in `firmware/CMakeLists.txt` `P4_REV` auf `1` setzen und *Full Clean* ausführen.
+
+### Anschluss LD2410C (Standardwerte, im Menü änderbar)
+
+| LD2410C | Board (40-Pin-Leiste) |
+|---|---|
+| VCC | 5V |
+| GND | GND |
+| TX | GPIO 21 (ESP-RX) |
+| RX | GPIO 22 (ESP-TX) |
+| OUT | GPIO 24 (optional) |
+
+Die GPIO-Nummern bitte am Aufdruck der Platine prüfen.
+
 > Arbeiten an 230 V nur durch eine Elektrofachkraft.
