@@ -10,6 +10,7 @@ declare(strict_types=1);
  * Topics (Basis = Eigenschaft "Topic"):
  *   <basis>/config        Symcon -> Display  Konfiguration als JSON (retained)
  *   <basis>/wert/<id>     Symcon -> Display  {"t":"21,5 °C","v":21.5,"an":true} (retained)
+ *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","zeit":1733500000} Kopfzeile (retained)
  *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl
  *   <basis>/hallo         Display -> Symcon  Display ist (neu) verbunden -> alles senden
  *   <basis>/status        Display -> Symcon  "online" / "offline" (Last Will)
@@ -32,6 +33,7 @@ class Wanddisplay extends IPSModule
         $this->RegisterPropertyInteger('HelligkeitAn', 100);
         $this->RegisterPropertyInteger('HelligkeitRuhe', 0);
         $this->RegisterPropertyInteger('Radarweite', 150);
+        $this->RegisterPropertyInteger('KopfTemperatur', 0);
         $this->RegisterPropertyString('Seiten', json_encode([
             ['Name' => 'Start', 'Spalten' => 2, 'Zeilen' => 3]
         ]));
@@ -56,8 +58,9 @@ class Wanddisplay extends IPSModule
             $this->UnregisterMessage($vid, VM_UPDATE);
         }
         $beobachtet = [];
-        foreach ($this->kacheln() as $k) {
-            $vid = (int) $k['Variable'];
+        $vids = array_map(fn ($k) => (int) $k['Variable'], $this->kacheln());
+        $vids[] = $this->ReadPropertyInteger('KopfTemperatur');
+        foreach ($vids as $vid) {
             if ($vid > 0 && IPS_VariableExists($vid) && !in_array($vid, $beobachtet, true)) {
                 $this->RegisterMessage($vid, VM_UPDATE);
                 $beobachtet[] = $vid;
@@ -76,6 +79,9 @@ class Wanddisplay extends IPSModule
     {
         if ($Message !== VM_UPDATE) {
             return;
+        }
+        if ($SenderID === $this->ReadPropertyInteger('KopfTemperatur')) {
+            $this->kopfSenden();
         }
         foreach ($this->kacheln() as $id => $k) {
             if ((int) $k['Variable'] === $SenderID) {
@@ -156,6 +162,7 @@ class Wanddisplay extends IPSModule
         ];
         $this->veroeffentlichen('config', json_encode($konfig, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
+        $this->kopfSenden();
         foreach ($this->kacheln() as $id => $k) {
             $this->wertSenden($id, $k);
         }
@@ -190,6 +197,17 @@ class Wanddisplay extends IPSModule
             'an' => $an,
         ];
         $this->veroeffentlichen('wert/' . $id, json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
+    /** Kopfzeile: Temperatur und Uhrzeit (Rueckfall, falls das Display keinen Zeitserver erreicht). */
+    private function kopfSenden(): void
+    {
+        $vid = $this->ReadPropertyInteger('KopfTemperatur');
+        $daten = [
+            'temp' => ($vid > 0 && IPS_VariableExists($vid)) ? GetValueFormatted($vid) : '',
+            'zeit' => time(),
+        ];
+        $this->veroeffentlichen('kopf', json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     private function aktion(int $id, string $payload): void

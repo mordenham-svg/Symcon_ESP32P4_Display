@@ -87,6 +87,20 @@ menu "Wanddisplay"
             default 600
     endmenu
 
+    menu "Uhrzeit"
+        config WD_NTP_SERVER
+            string "Zeitserver (SNTP)"
+            default "pool.ntp.org"
+            help
+                Ohne Internet uebernimmt das Display die Uhrzeit von IP-Symcon.
+
+        config WD_ZEITZONE
+            string "Zeitzone (POSIX)"
+            default "CET-1CEST,M3.5.0,M10.5.0/3"
+            help
+                Standard: Mitteleuropa mit Sommerzeit.
+    endmenu
+
     config WD_ROTATE_180
         bool "Anzeige um 180 Grad drehen"
         default n

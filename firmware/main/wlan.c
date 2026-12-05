@@ -1,6 +1,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "wlan.h"
+#include "zeit.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -46,6 +47,7 @@ void wlan_start(const char *ssid, const char *pass)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, ereignis, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, ereignis, NULL, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    zeit_start();
 
     s_hat_ziel = ssid && ssid[0];
     if (s_hat_ziel) {

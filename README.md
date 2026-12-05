@@ -46,6 +46,7 @@ Funktionen:
 - **Einrichtungsseite** am Display: WLAN (mit Netzsuche) und MQTT-Server werden beim ersten Start direkt am Touchscreen eingetragen
 - **Aufwecken** durch das Radar (Annäherung) oder durch Berühren des Displays; schnelles Einblenden, nach der Nachlaufzeit sanftes Ausblenden. Die erste Berührung im Ruhezustand weckt nur und löst keine Kachel aus.
 - Anwesenheit (Radar) wird an Symcon gemeldet
+- **Kopfzeile:** Seitenname links; rechts Temperatur (Variable im Modul wählbar), Uhrzeit und WLAN-Symbol (weiß = verbunden, orange = Symcon nicht erreichbar, rot = kein WLAN). Die Uhrzeit kommt per SNTP (`pool.ntp.org`, Mitteleuropa mit Sommerzeit), ohne Internet von IP-Symcon.
 
 ### Einrichtung am Display
 
@@ -84,6 +85,7 @@ Ordner `Wanddisplay/` (IP-Symcon 8).
 
 ### Konfiguration im Modul
 
+- **Anzeige:** Nachlaufzeit, Helligkeit, Radar-Entfernung, **Temperatur in der Kopfzeile** (beliebige Variable, wird formatiert angezeigt).
 - **Seiten:** Name, Spalten und Zeilen (2–8). Auf dem Display wird zwischen den Seiten gewischt.
 - **Kacheln:** Seite, Spalte, Zeile, Breite/Höhe in Zellen, Typ, Beschriftung, Variable, Skript, Symbol, Farbe, Farbe aktiv, Min/Max.
 
@@ -102,6 +104,7 @@ Ordner `Wanddisplay/` (IP-Symcon 8).
 |---|---|---|
 | `<topic>/config` | Symcon → Display | Konfiguration (JSON, retained) |
 | `<topic>/wert/<id>` | Symcon → Display | `{"t":"21,5 °C","v":21.5,"an":true}` |
+| `<topic>/kopf` | Symcon → Display | `{"temp":"21,5 °C","zeit":1733500000}` (Kopfzeile) |
 | `<topic>/aktion/<id>` | Display → Symcon | `toggle`, `1` oder Zahl |
 | `<topic>/hallo` | Display → Symcon | Display verbunden, Modul sendet alles neu |
 | `<topic>/status` | Display → Symcon | `online` / `offline` (Last Will) |

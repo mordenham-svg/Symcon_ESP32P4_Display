@@ -14,7 +14,7 @@ void ui_konfig_uebernehmen(const char *json);
 /* Neuer Wert einer Kachel (Text wie in Symcon formatiert, Zustand, Rohwert). */
 void ui_wert_setzen(int id, const char *text, bool an, float wert);
 
-/* Statuszeile: WLAN/MQTT/Radar */
+/* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung) und Uhrzeit, 2x pro Sekunde */
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);
 
 /* Sperre: im Ruhezustand weckt die erste Beruehrung nur das Display,
@@ -23,3 +23,6 @@ void ui_sperre(bool aktiv);
 
 /* Bildschirm mit den Seiten (fuer die Rueckkehr aus der Einrichtung) */
 lv_obj_t *ui_hauptbildschirm(void);
+
+/* Kopfzeile: Temperatur aus Symcon ("" = ausblenden) */
+void ui_kopf_temperatur(const char *t);

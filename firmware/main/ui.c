@@ -14,6 +14,8 @@
 #include "mqtt_anbindung.h"
 #include "schrift.h"
 #include "einrichtung.h"
+#include "zeit.h"
+#include <time.h>
 #include "lvgl.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -54,8 +56,16 @@ typedef struct {
 static kachel_t *s_k;          /* MAX_ID Eintraege, Index = Kachel-ID */
 static wert_t   *s_wert;       /* letzter Wert je ID (kommt evtl. vor der Konfiguration) */
 static int32_t  *s_dsc[MAX_SEITEN * 2];
-static lv_obj_t *s_status_lbl[MAX_SEITEN + 1];
-static int       s_status_anzahl;
+/* Kopfzeile rechts: Temperatur, Uhrzeit, WLAN (eine je Seite + Wartebildschirm) */
+typedef struct {
+    lv_obj_t *temp, *zeit, *wlan;
+} kopf_t;
+static kopf_t    s_kopf[MAX_SEITEN + 1];
+static int       s_kopf_anzahl;
+static char      s_temp[48];          /* vom Symcon-Modul, "" = keine */
+static char      s_zeit[8];           /* "HH:MM", "" = noch unbekannt */
+static int       s_netz = -1;         /* 0 kein WLAN, 1 Symcon fehlt, 2 alles verbunden */
+static lv_obj_t *s_warte_status;
 static lv_obj_t *s_haupt;      /* Bildschirm mit den Seiten */
 static lv_obj_t *s_warte_lbl;
 static lv_obj_t *s_sperre;
@@ -334,16 +344,68 @@ static void einstellungen_event(lv_event_t *e)
     einrichtung_oeffnen(true);
 }
 
-static lv_obj_t *statuszeile(lv_obj_t *eltern)
+#define FARBE_WARNUNG 0xf2b33d
+#define FARBE_FEHLER  0xff6b6b
+
+static void kopf_temp_zeigen(const kopf_t *k)
 {
-    lv_obj_t *l = lv_label_create(eltern);
-    lv_obj_set_style_text_font(l, schrift_text(16), 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(FARBE_TEXT_LEISE), 0);
-    lv_label_set_text(l, "");
-    if (s_status_anzahl < (int)(sizeof(s_status_lbl) / sizeof(s_status_lbl[0]))) {
-        s_status_lbl[s_status_anzahl++] = l;
+    if (s_temp[0]) {
+        char t[64], sym[5] = "";
+        schrift_symbol_utf8("temperature-half", sym);
+        snprintf(t, sizeof(t), "%s %s", sym, s_temp);
+        lv_label_set_text(k->temp, t);
+        lv_obj_remove_flag(k->temp, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(k->temp, LV_OBJ_FLAG_HIDDEN);
     }
-    return l;
+}
+
+static void kopf_zeit_zeigen(const kopf_t *k)
+{
+    lv_label_set_text(k->zeit, s_zeit);
+    if (s_zeit[0]) {
+        lv_obj_remove_flag(k->zeit, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(k->zeit, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void kopf_netz_zeigen(const kopf_t *k)
+{
+    /* weiss = verbunden, orange = WLAN ok aber Symcon fehlt, rot = kein WLAN */
+    uint32_t f = s_netz == 2 ? FARBE_TEXT_HELL : s_netz == 1 ? FARBE_WARNUNG : FARBE_FEHLER;
+    lv_obj_set_style_text_color(k->wlan, lv_color_hex(f), 0);
+}
+
+/* rechter Teil der Kopfzeile */
+static lv_obj_t *kopf_info(lv_obj_t *eltern)
+{
+    lv_obj_t *z = lv_obj_create(eltern);
+    lv_obj_remove_style_all(z);
+    lv_obj_set_size(z, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(z, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(z, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(z, 24, 0);
+    lv_obj_remove_flag(z, LV_OBJ_FLAG_CLICKABLE);
+
+    if (s_kopf_anzahl >= (int)(sizeof(s_kopf) / sizeof(s_kopf[0]))) {
+        return z;
+    }
+    kopf_t *k = &s_kopf[s_kopf_anzahl++];
+    const lv_font_t *f = schrift_text(28);
+    k->temp = lv_label_create(z);
+    k->zeit = lv_label_create(z);
+    k->wlan = lv_label_create(z);
+    lv_obj_set_style_text_font(k->temp, f, 0);
+    lv_obj_set_style_text_font(k->zeit, f, 0);
+    lv_obj_set_style_text_font(k->wlan, f, 0);
+    lv_obj_set_style_text_color(k->temp, lv_color_hex(FARBE_TEXT_HELL), 0);
+    lv_obj_set_style_text_color(k->zeit, lv_color_hex(FARBE_TEXT_HELL), 0);
+    lv_label_set_text(k->wlan, LV_SYMBOL_WIFI);
+    kopf_temp_zeigen(k);
+    kopf_zeit_zeigen(k);
+    kopf_netz_zeigen(k);
+    return z;
 }
 
 static void sperre_erstellen(void)
@@ -371,7 +433,17 @@ void ui_erstellen(void)
     lv_obj_set_style_text_align(s_warte_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(s_warte_lbl, schrift_text(28), 0);
     lv_obj_set_style_text_color(s_warte_lbl, lv_color_hex(FARBE_TEXT_HELL), 0);
-    statuszeile(scr);
+
+    s_warte_status = lv_label_create(scr);
+    lv_label_set_text(s_warte_status, "");
+    lv_obj_set_style_text_font(s_warte_status, schrift_text(22), 0);
+    lv_obj_set_style_text_color(s_warte_status, lv_color_hex(FARBE_TEXT_LEISE), 0);
+    lv_obj_set_style_margin_top(s_warte_status, 20, 0);
+
+    /* Uhr/WLAN oben rechts */
+    lv_obj_t *info = kopf_info(scr);
+    lv_obj_add_flag(info, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_align(info, LV_ALIGN_TOP_RIGHT, -20, 20);
 
     lv_obj_t *knopf = lv_button_create(scr);
     lv_obj_set_size(knopf, 360, 96);
@@ -410,7 +482,8 @@ void ui_konfig_uebernehmen(const char *json)
     lv_obj_t *scr = s_haupt;   /* nicht lv_screen_active(): evtl. ist die Einrichtung offen */
     lv_obj_clean(scr);
     s_warte_lbl = NULL;
-    s_status_anzahl = 0;
+    s_warte_status = NULL;
+    s_kopf_anzahl = 0;
     for (int i = 0; i < MAX_ID; i++) {
         s_k[i].obj = NULL;
     }
@@ -466,7 +539,9 @@ void ui_konfig_uebernehmen(const char *json)
         lv_label_set_text(tl, titel);
         lv_obj_set_style_text_font(tl, schrift_text(28), 0);
         lv_obj_set_style_text_color(tl, lv_color_hex(FARBE_TEXT_HELL), 0);
-        statuszeile(kopf);
+        lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+        lv_obj_set_flex_grow(tl, 1);
+        kopf_info(kopf);
 
         /* Raster */
         int32_t *spalten = calloc(sp + 1, sizeof(int32_t));
@@ -530,21 +605,48 @@ void ui_wert_setzen(int id, const char *t, bool an, float wert)
 
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend)
 {
-    char s[64];
-    if (!wlan) {
-        snprintf(s, sizeof(s), LV_SYMBOL_WIFI " kein WLAN");
-    } else if (!mqtt) {
-        snprintf(s, sizeof(s), LV_SYMBOL_WIFI " Symcon nicht erreichbar");
-    } else if (r->daten_ok && r->zustand != RADAR_KEIN_ZIEL) {
-        snprintf(s, sizeof(s), "%s %d.%02d m", anwesend ? LV_SYMBOL_EYE_OPEN : LV_SYMBOL_EYE_CLOSE,
-                 r->abstand_cm / 100, r->abstand_cm % 100);
-    } else {
-        s[0] = 0;
+    (void)r;
+    (void)anwesend;
+
+    /* Verbindung */
+    int netz = !wlan ? 0 : !mqtt ? 1 : 2;
+    if (netz != s_netz) {
+        s_netz = netz;
+        for (int i = 0; i < s_kopf_anzahl; i++) {
+            kopf_netz_zeigen(&s_kopf[i]);
+        }
+        if (s_warte_status) {
+            lv_label_set_text(s_warte_status, netz == 0 ? "WLAN nicht verbunden"
+                                            : netz == 1 ? "IP-Symcon (MQTT) nicht erreichbar" : "");
+        }
     }
-    for (int i = 0; i < s_status_anzahl; i++) {
-        lv_label_set_text(s_status_lbl[i], s);
+
+    /* Uhrzeit, nur bei Aenderung neu zeichnen */
+    char z[8] = "";
+    if (zeit_gueltig()) {
+        time_t jetzt = time(NULL);
+        struct tm t;
+        localtime_r(&jetzt, &t);
+        strftime(z, sizeof(z), "%H:%M", &t);
+    }
+    if (strcmp(z, s_zeit) != 0) {
+        strlcpy(s_zeit, z, sizeof(s_zeit));
+        for (int i = 0; i < s_kopf_anzahl; i++) {
+            kopf_zeit_zeigen(&s_kopf[i]);
+        }
     }
     (void)s_konfiguriert;
+}
+
+void ui_kopf_temperatur(const char *t)
+{
+    if (strcmp(t, s_temp) == 0) {
+        return;
+    }
+    strlcpy(s_temp, t, sizeof(s_temp));
+    for (int i = 0; i < s_kopf_anzahl; i++) {
+        kopf_temp_zeigen(&s_kopf[i]);
+    }
 }
 
 void ui_sperre(bool aktiv)

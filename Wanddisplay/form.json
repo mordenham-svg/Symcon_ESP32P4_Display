@@ -52,6 +52,11 @@
                     "suffix": "cm",
                     "minimum": 30,
                     "maximum": 600
+                },
+                {
+                    "type": "SelectVariable",
+                    "name": "KopfTemperatur",
+                    "caption": "Temperatur in der Kopfzeile (leer = keine)"
                 }
             ]
         },

@@ -10,6 +10,7 @@
 #include "anzeige_lock.h"
 #include "ui.h"
 #include "zugang.h"
+#include "zeit.h"
 
 static const char *TAG = "mqtt";
 
@@ -57,6 +58,20 @@ static void nachricht(const char *top, const char *daten)
             ui_konfig_uebernehmen(daten);
             anzeige_freigeben();
         }
+    } else if (strcmp(rest, "kopf") == 0) {
+        cJSON *k = cJSON_Parse(daten);
+        if (k) {
+            const cJSON *temp = cJSON_GetObjectItem(k, "temp");
+            const cJSON *zeit = cJSON_GetObjectItem(k, "zeit");
+            if (cJSON_IsNumber(zeit)) {
+                zeit_von_symcon((time_t)zeit->valuedouble);
+            }
+            if (anzeige_sperren(1000)) {
+                ui_kopf_temperatur(cJSON_IsString(temp) ? temp->valuestring : "");
+                anzeige_freigeben();
+            }
+            cJSON_Delete(k);
+        }
     } else if (strncmp(rest, "wert/", 5) == 0) {
         wert_auswerten(atoi(rest + 5), daten);
     }
@@ -73,6 +88,8 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         s_verbunden = true;
         topic(t, sizeof(t), "config");
         esp_mqtt_client_subscribe(s_client, t, 1);
+        topic(t, sizeof(t), "kopf");
+        esp_mqtt_client_subscribe(s_client, t, 0);
         topic(t, sizeof(t), "wert/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
@@ -129,6 +146,7 @@ void mqtt_start(void)
             .qos = 1,
             .retain = 1,
         },
+        .network.reconnect_timeout_ms = 3000,   /* schnell nach WLAN-Verbindung */
         .buffer.size = 8192,
         .task.stack_size = 8192,
     };
