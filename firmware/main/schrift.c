@@ -13,7 +13,7 @@ extern const uint8_t montserrat_end[]   asm("_binary_Montserrat_Medium_ttf_end")
 extern const uint8_t fa_start[]         asm("_binary_fa_solid_900_ttf_start");
 extern const uint8_t fa_end[]           asm("_binary_fa_solid_900_ttf_end");
 
-#define MAX_GROESSEN 12
+#define MAX_GROESSEN 24
 
 typedef struct {
     int pixel;

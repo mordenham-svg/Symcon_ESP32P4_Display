@@ -43,6 +43,7 @@ typedef struct {
     kachel_typ_t typ;
     uint32_t farbe, farbe_an;
     float min, max;
+    int text_max;          /* groesste Schrift fuer die Beschriftung (px) */
     char text[40];
 } kachel_t;
 
@@ -114,17 +115,79 @@ static void text_anpassen(char *ziel, size_t n, const char *quelle)
 }
 
 typedef struct {
-    const lv_font_t *icon, *wert, *text;
+    const lv_font_t *icon, *wert;
+    int text_max;          /* Beschriftung: groesste Schrift, wird bei langem Text kleiner */
 } schriften_t;
 
 static schriften_t schriften_fuer(int spalten, int zeilen)
 {
     int n = spalten > zeilen ? spalten : zeilen;
-    if (n <= 2) return (schriften_t){schrift_symbol(72), schrift_text(48), schrift_text(32)};
-    if (n <= 3) return (schriften_t){schrift_symbol(60), schrift_text(40), schrift_text(28)};
-    if (n <= 4) return (schriften_t){schrift_symbol(44), schrift_text(30), schrift_text(22)};
-    if (n <= 6) return (schriften_t){schrift_symbol(30), schrift_text(22), schrift_text(16)};
-    return (schriften_t){schrift_symbol(22), schrift_text(16), schrift_text(13)};
+    if (n <= 2) return (schriften_t){schrift_symbol(72), schrift_text(40), 44};
+    if (n <= 3) return (schriften_t){schrift_symbol(60), schrift_text(32), 40};
+    if (n <= 4) return (schriften_t){schrift_symbol(44), schrift_text(28), 32};
+    if (n <= 6) return (schriften_t){schrift_symbol(30), schrift_text(22), 24};
+    return (schriften_t){schrift_symbol(22), schrift_text(16), 20};
+}
+
+/* Schriftstufen fuer die Beschriftung (wenige feste Groessen: jede kostet Speicher) */
+static const int TEXT_STUFEN[] = {44, 40, 36, 32, 28, 24, 22, 20, 18, 16, 14};
+
+/*
+ * Beschriftung so gross wie moeglich, aber passend zur Kachel:
+ * erst einzeilig, bei Text mit Leerzeichen auch zweizeilig.
+ */
+static void text_einpassen(kachel_t *k)
+{
+    if (!k->text_lbl) {
+        return;
+    }
+    const char *t = lv_label_get_text(k->text_lbl);
+    int32_t b = lv_obj_get_content_width(k->obj);
+    int32_t h = lv_obj_get_content_height(k->obj);
+    if (b <= 0 || h <= 0) {
+        return;
+    }
+    /* Platz, den Symbol und Zustand brauchen */
+    int32_t abstand = lv_obj_get_style_pad_row(k->obj, 0);
+    if (k->icon_lbl) {
+        h -= lv_font_get_line_height(lv_obj_get_style_text_font(k->icon_lbl, 0)) + abstand;
+    }
+    if (k->wert_lbl) {
+        h -= lv_font_get_line_height(lv_obj_get_style_text_font(k->wert_lbl, 0)) + abstand;
+    }
+    bool mehrere_woerter = strchr(t, ' ') != NULL;
+
+    const lv_font_t *wahl = NULL;
+    int anzahl = sizeof(TEXT_STUFEN) / sizeof(TEXT_STUFEN[0]);
+    for (int i = 0; i < anzahl && !wahl; i++) {
+        if (TEXT_STUFEN[i] > k->text_max) {
+            continue;
+        }
+        const lv_font_t *f = schrift_text(TEXT_STUFEN[i]);
+        int32_t zeile = lv_font_get_line_height(f);
+        lv_point_t g;
+        lv_text_get_size(&g, t, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (g.x <= b && zeile <= h) {
+            wahl = f;   /* passt in eine Zeile */
+        } else if (mehrere_woerter && 2 * zeile <= h) {
+            lv_text_get_size(&g, t, f, 0, 0, b, LV_TEXT_FLAG_NONE);
+            if (g.y <= 2 * zeile) {
+                wahl = f;   /* passt in zwei Zeilen */
+            }
+        }
+    }
+    if (!wahl) {
+        wahl = schrift_text(TEXT_STUFEN[anzahl - 1]);
+    }
+    if (lv_obj_get_style_text_font(k->text_lbl, 0) != wahl) {
+        lv_obj_set_style_text_font(k->text_lbl, wahl, 0);
+    }
+}
+
+static void kachel_groesse_event(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    text_einpassen(&s_k[id]);
 }
 
 /* ------------------------------------------------------------------ Kacheln */
@@ -292,11 +355,25 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     lv_obj_set_style_pad_row(o, 4, 0);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    /* von oben nach unten: Beschriftung, Symbol, Zustand */
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (k->typ != KT_ANZEIGE) {
         lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
     }
+    k->text_max = f.text_max;
 
+    if (k->text[0]) {
+        char t[48];
+        text_anpassen(t, sizeof(t), k->text);
+        k->text_lbl = lv_label_create(o);
+        lv_label_set_text(k->text_lbl, t);
+        lv_label_set_long_mode(k->text_lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(k->text_lbl, lv_pct(100));
+        lv_obj_set_style_text_align(k->text_lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(k->text_lbl, schrift_text(f.text_max), 0);
+        /* endgueltige Groesse, sobald die Kachel ihre Masse kennt */
+        lv_obj_add_event_cb(o, kachel_groesse_event, LV_EVENT_SIZE_CHANGED, (void *)(intptr_t)id);
+    }
     char sym[5];
     if (schrift_symbol_utf8(text(kj, "icon"), sym)) {
         k->icon_lbl = lv_label_create(o);
@@ -306,16 +383,6 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     if (k->typ != KT_TASTER) {
         k->wert_lbl = lv_label_create(o);
         lv_obj_set_style_text_font(k->wert_lbl, f.wert, 0);
-    }
-    if (k->text[0]) {
-        char t[48];
-        text_anpassen(t, sizeof(t), k->text);
-        k->text_lbl = lv_label_create(o);
-        lv_label_set_text(k->text_lbl, t);
-        lv_label_set_long_mode(k->text_lbl, LV_LABEL_LONG_DOT);
-        lv_obj_set_width(k->text_lbl, lv_pct(100));
-        lv_obj_set_style_text_align(k->text_lbl, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(k->text_lbl, f.text, 0);
     }
     kachel_darstellen(id);
 }
