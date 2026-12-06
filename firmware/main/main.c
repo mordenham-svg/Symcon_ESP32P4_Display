@@ -26,6 +26,7 @@
 #include "ui.h"
 #include "wlan.h"
 #include "zugang.h"
+#include "web.h"
 
 static const char *TAG = "wanddisplay";
 
@@ -148,6 +149,7 @@ void app_main(void)
 {
     nvs_starten();
     bool eingerichtet = zugang_laden();
+    web_ota_pruefen();
 
     bsp_display_cfg_t cfg = {
         .lv_adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG(),

@@ -26,3 +26,6 @@ lv_obj_t *ui_hauptbildschirm(void);
 
 /* Kopfzeile: Temperatur aus Symcon ("" = ausblenden) */
 void ui_kopf_temperatur(const char *t);
+
+/* Meldung mittig ueber allem (z. B. Firmware-Update), NULL = ausblenden */
+void ui_meldung(const char *text);

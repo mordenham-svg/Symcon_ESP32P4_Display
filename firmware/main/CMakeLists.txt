@@ -1,6 +1,7 @@
 idf_component_register(
-    SRCS "main.c" "radar_ld2410.c" "ui.c" "wlan.c" "mqtt_anbindung.c" "schrift.c" "zugang.c" "einrichtung.c" "zeit.c"
+    SRCS "main.c" "radar_ld2410.c" "ui.c" "wlan.c" "mqtt_anbindung.c" "schrift.c" "zugang.c" "einrichtung.c" "zeit.c" "web.c"
     INCLUDE_DIRS "."
     REQUIRES esp_driver_uart esp_driver_gpio esp_timer nvs_flash
              esp_wifi esp_netif esp_event mqtt json
+             esp_http_server app_update mbedtls esp_app_format
     EMBED_FILES "schriften/Montserrat-Medium.ttf" "schriften/fa-solid-900.ttf")

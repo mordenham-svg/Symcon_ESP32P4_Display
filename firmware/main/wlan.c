@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include "wlan.h"
 #include "zeit.h"
+#include "web.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -33,6 +34,8 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *daten)
         const ip_event_got_ip_t *ip = (const ip_event_got_ip_t *)daten;
         ESP_LOGI(TAG, "verbunden, IP " IPSTR, IP2STR(&ip->ip_info.ip));
         s_verbunden = true;
+        web_start();
+        web_ota_bestaetigen();
     }
 }
 

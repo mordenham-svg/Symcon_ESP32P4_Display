@@ -27,7 +27,7 @@ static const char *TAG = "einrichtung";
 
 #define TASTATUR_H 460
 
-enum { F_SSID, F_WPASS, F_SERVER, F_PORT, F_MUSER, F_MPASS, F_TOPIC, F_ANZAHL };
+enum { F_SSID, F_WPASS, F_SERVER, F_PORT, F_MUSER, F_MPASS, F_TOPIC, F_WEBPASS, F_ANZAHL };
 
 static lv_obj_t *s_scr;
 static lv_obj_t *s_form;
@@ -258,6 +258,7 @@ static void speichern_event(lv_event_t *e)
     strlcpy(z.mqtt_user, lv_textarea_get_text(s_feld[F_MUSER]), sizeof(z.mqtt_user));
     strlcpy(z.mqtt_pass, lv_textarea_get_text(s_feld[F_MPASS]), sizeof(z.mqtt_pass));
     strlcpy(z.topic, lv_textarea_get_text(s_feld[F_TOPIC]), sizeof(z.topic));
+    strlcpy(z.web_pass, lv_textarea_get_text(s_feld[F_WEBPASS]), sizeof(z.web_pass));
 
     /* Topic ohne Schraegstrich am Ende */
     size_t tl = strlen(z.topic);
@@ -301,6 +302,7 @@ static void zeigen_event(lv_event_t *e)
     bool an = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     lv_textarea_set_password_mode(s_feld[F_WPASS], !an);
     lv_textarea_set_password_mode(s_feld[F_MPASS], !an);
+    lv_textarea_set_password_mode(s_feld[F_WEBPASS], !an);
 }
 
 /* ---------------------------------------------------- Aufbau */
@@ -378,6 +380,10 @@ void einrichtung_oeffnen(bool abbrechen_moeglich)
     feld(F_MUSER, "Benutzer (leer = ohne Anmeldung)", g_zugang.mqtt_user, false, 63);
     feld(F_MPASS, "Passwort", g_zugang.mqtt_pass, true, 63);
     feld(F_TOPIC, "Topic dieses Displays (wie im Symcon-Modul)", g_zugang.topic, false, 63);
+
+    /* --- Update-Webseite */
+    ueberschrift("Firmware-Update im Browser");
+    feld(F_WEBPASS, "Passwort der Webseite, Benutzer admin (leer = ohne)", g_zugang.web_pass, true, 32);
 
     lv_obj_t *cb = lv_checkbox_create(s_form);
     lv_checkbox_set_text(cb, "Passwörter anzeigen");

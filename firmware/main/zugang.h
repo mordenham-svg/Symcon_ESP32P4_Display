@@ -14,6 +14,7 @@ typedef struct {
     char mqtt_user[64];
     char mqtt_pass[64];
     char topic[64];
+    char web_pass[33];    /* Passwort der Update-Webseite (Benutzer "admin"), "" = ohne */
 } zugang_t;
 
 extern zugang_t g_zugang;

@@ -20,6 +20,7 @@ static void vorbelegen(zugang_t *z)
     strlcpy(z->mqtt_user, CONFIG_WD_MQTT_USER, sizeof(z->mqtt_user));
     strlcpy(z->mqtt_pass, CONFIG_WD_MQTT_PASS, sizeof(z->mqtt_pass));
     strlcpy(z->topic, CONFIG_WD_TOPIC, sizeof(z->topic));
+    z->web_pass[0] = 0;
 }
 
 static void lesen(nvs_handle_t h, const char *key, char *ziel, size_t n)
@@ -48,6 +49,7 @@ bool zugang_laden(void)
         lesen(h, "muser", g_zugang.mqtt_user, sizeof(g_zugang.mqtt_user));
         lesen(h, "mpass", g_zugang.mqtt_pass, sizeof(g_zugang.mqtt_pass));
         lesen(h, "topic", g_zugang.topic, sizeof(g_zugang.topic));
+        lesen(h, "webpw", g_zugang.web_pass, sizeof(g_zugang.web_pass));
         int32_t port = g_zugang.port;
         nvs_get_i32(h, "port", &port);
         g_zugang.port = port;
@@ -70,6 +72,7 @@ bool zugang_speichern(const zugang_t *z)
     e |= nvs_set_str(h, "muser", z->mqtt_user);
     e |= nvs_set_str(h, "mpass", z->mqtt_pass);
     e |= nvs_set_str(h, "topic", z->topic);
+    e |= nvs_set_str(h, "webpw", z->web_pass);
     e |= nvs_set_u8(h, "gueltig", 1);
     e |= nvs_commit(h);
     nvs_close(h);

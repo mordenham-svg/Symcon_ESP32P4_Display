@@ -57,6 +57,7 @@ Beim ersten Start erscheint die Seite **Einrichtung**:
 - **WLAN:** Netz aus der Liste wählen (🔄 sucht erneut) oder den Namen eintippen, dann das Passwort
 - **MQTT-Server:** IP-Adresse von IP-Symcon, Port (1883), ggf. Benutzer und Passwort
 - **Topic:** muss genauso im Symcon-Modul stehen (Standard `wanddisplay/display1`)
+- **Firmware-Update im Browser:** Passwort der Update-Webseite (Benutzer `admin`, leer = ohne Passwort)
 - *Speichern* schreibt die Daten in den Flash und startet das Display neu.
 
 Später wieder öffnen: **Kopfzeile 3 Sekunden gedrückt halten** oder auf dem Wartebildschirm *Einrichtung* tippen.
@@ -73,6 +74,25 @@ Schriften und Symbole:
 1. Ordner `firmware` in VS Code öffnen (ESP-IDF-Extension, ESP-IDF 5.5).
 2. Ziel `esp32p4` wählen, dann *Build*, *Flash* und *Monitor*.
 3. Optional unter *SDK Configuration Editor* → **Wanddisplay**: Radar-Pins, Entfernung, Nachlaufzeit, Helligkeit, Ein-/Ausblendzeit, Drehung um 180° (Nachlaufzeit, Helligkeit und Entfernung werden vom Symcon-Modul überschrieben). WLAN und MQTT werden am Display eingerichtet.
+
+### Firmware-Update im Browser
+
+Sobald das Display im WLAN ist, läuft unter `http://<IP-des-Displays>/` eine kleine Webseite (Benutzer `admin`, Passwort aus der Einrichtung). Sie zeigt Version, Build-Datum und aktive Partition.
+
+1. In VS Code *Build* ausführen.
+2. Auf der Webseite die Datei `firmware/build/wanddisplay.bin` auswählen und *Hochladen*.
+3. Das Display zeigt den Fortschritt, startet neu und die Seite lädt nach etwa 20 s wieder.
+
+Sicherheiten:
+- Nur Firmware dieses Projekts wird angenommen (Projektname `wanddisplay` im Kopf der Datei), beschädigte Dateien werden an der Prüfsumme erkannt.
+- Die neue Firmware läuft zunächst **auf Probe**: Kommt sie nicht innerhalb von 5 Minuten ins WLAN oder stürzt sie vorher ab, startet der Bootloader wieder die vorherige Version.
+- Die Flash-Aufteilung hat dafür zwei Firmware-Bereiche (`ota_0`, `ota_1`, je 8 MB). **Der Wechsel auf diese Aufteilung braucht einmal Flashen per USB**; danach geht alles über den Browser. Die Einrichtung (WLAN, MQTT) bleibt dabei erhalten.
+
+Per Kommandozeile geht es auch:
+
+```powershell
+curl.exe -u admin:PASSWORT --data-binary "@build/wanddisplay.bin" http://<IP-des-Displays>/update
+```
 
 ## IP-Symcon-Modul
 

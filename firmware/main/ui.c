@@ -817,3 +817,36 @@ lv_obj_t *ui_hauptbildschirm(void)
 {
     return s_haupt;
 }
+
+/* ------------------------------------------------------------------ Meldung */
+
+static lv_obj_t *s_meldung, *s_meldung_lbl;
+
+void ui_meldung(const char *text)
+{
+    if (!text) {
+        if (s_meldung) {
+            lv_obj_add_flag(s_meldung, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    if (!s_meldung) {
+        s_meldung = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(s_meldung, lv_pct(80), LV_SIZE_CONTENT);
+        lv_obj_center(s_meldung);
+        lv_obj_set_style_bg_color(s_meldung, lv_color_hex(0x2a3038), 0);
+        lv_obj_set_style_border_width(s_meldung, 0, 0);
+        lv_obj_set_style_radius(s_meldung, 24, 0);
+        lv_obj_set_style_pad_all(s_meldung, 40, 0);
+        lv_obj_remove_flag(s_meldung, LV_OBJ_FLAG_SCROLLABLE);
+        s_meldung_lbl = lv_label_create(s_meldung);
+        lv_obj_set_width(s_meldung_lbl, lv_pct(100));
+        lv_label_set_long_mode(s_meldung_lbl, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(s_meldung_lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(s_meldung_lbl, schrift_text(40), 0);
+        lv_obj_set_style_text_color(s_meldung_lbl, lv_color_hex(0xf2b33d), 0);
+    }
+    lv_label_set_text(s_meldung_lbl, text);
+    lv_obj_remove_flag(s_meldung, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_meldung);
+}
