@@ -3,17 +3,19 @@
 //  Waveshare ESP32-P4-WIFI6-Touch-LCD-5  +  HLK-LD2410C Radar
 //
 //  Teile:
-//   gehaeuse    - Frontgehäuse, Display vorne bündig, Radar oben
-//   adapter     - Dosenadapter (2x drucken), verstellbar ±verstell mm
-//   klemmplatte - Klemmplatten für die Dosenschrauben (4x drucken)
-//   lehre       - Montagelehre: richtet beide Adapter zueinander aus
+//   grundplatte - wird auf beide Dosen geschraubt (Langlöcher ±verstell mm),
+//                 oben 2 Haken, unten 2 Laschen mit Schraubloch
+//   gehaeuse    - Frontgehäuse, Display vorne bündig, Radar oben; wird oben
+//                 eingehakt und unten mit 2 kleinen Schrauben von unten
+//                 an den Laschen der Grundplatte befestigt.
+//                 Innen 4 Laschen, an denen die Display-Platine angeschraubt wird.
 //
 //  Koordinaten: x = Breite, y = Höhe (unten = 0), z = von der Wand nach vorne
 //  Alle Maße in mm.  Druck: PETG oder ASA, 0.2 mm Schicht, 4 Perimeter.
 // =====================================================================
 
 /* [Ansicht] */
-teil = "explosion"; // [explosion, montiert, gehaeuse, adapter, klemmplatte, lehre, druckplatte]
+teil = "explosion"; // [explosion, montiert, schnitt, gehaeuse, grundplatte, druckplatte]
 
 /* [Gehäuse] */
 B         = 80;     // Außenbreite
@@ -35,13 +37,7 @@ rand_unten = 3;     // Glasunterkante bis Gehäuseunterkante
 pcb_b     = 64.5;   // Platine Breite
 pcb_h     = 118.5;  // Platine Länge (bündig mit der USB-Kante des Glases)
 display_bautiefe = 13.5; // NACHMESSEN! Glasfront bis hinterstes Bauteil (Stiftleiste gekürzt)
-
-/* [USB-C Servicezugang unten] */
-usb_schlitz = true;
-usb_abstand = 17.95; // Abstand der beiden USB-C Buchsen (Zeichnung)
-usb_tiefe = 9;       // NACHMESSEN! Mitte USB-C ab Glasfront
-usb_b     = 13;      // Schlitzbreite (Stecker-Umspritzung)
-usb_h     = 7;       // Schlitzhöhe
+pcb_tiefe = 8.5;    // NACHMESSEN! Glasfront bis Rückseite der Platine (Auflage der Laschen)
 
 /* [Radar HLK-LD2410C] */
 radar_b   = 22;
@@ -52,65 +48,109 @@ radar_fenster = 1.2; // Kunststoff vor dem Radar (1-2 mm)
 
 /* [Unterputzdosen] */
 dosen_abstand = 71;     // Mittenabstand der Dosen (DIN 49073)
-schrauben_abstand = 60; // Abstand der Geräteschrauben
-verstell  = 3;          // Verstellweg ± in x und y (auch Drehung)
+schrauben_abstand = 60; // Lochkreis der Geräteschrauben
+verstell  = 3;          // Langlöcher: Verstellweg ±
 schraube_d = 3.4;       // Bohrung für Geräteschraube 3,2 mm
+senk_d    = 6.6;        // Senkung (Kopf liegt bündig, dahinter sitzt das Display)
+senk_t    = 1.7;
 
-/* [Adapter + Klemmplatte] */
-adapter_d = 3;      // Dicke Adapter
-adapter_h = 34;     // Höhe Adapter
-block_b   = 27;     // Breite der Schraubenblöcke (ab Außenkante Gehäuse)
-steg      = 6;      // Querstege oben/unten
-klemm_d   = 2.5;    // Dicke Klemmplatte
-klemm_innen = 14;   // Klemmplatte: Länge Richtung Dosenmitte
-klemm_aussen = 4;   // Klemmplatte: Länge Richtung Rand
-klemm_hb  = 8;      // Klemmplatte: halbe Höhe
-senkkopf  = true;   // Senkung für Senkkopfschrauben
-luft      = 1;      // Luft zwischen Klemmplatte und Display-Rückseite
-seiten_spiel = 0.25;
+/* [Grundplatte] */
+platte_d  = 3;      // Dicke
+platte_spiel = 0.4; // Luft zur Gehäusewand
+kabel_d   = 44;     // Kabeldurchbruch je Dose
+luft      = 1;      // Platte bis Display-Rückseite
 
-/* [Rastung] */
-rast_hoehe = 1.0;   // Überstand der Rastnase am Adapter
-rast_breite = 2.2;  // Höhe der Rastnase (in z)
-rast_z    = 1.5;    // Mitte der Rastnase über der Wand
-zunge_b   = 20;     // Breite der Federzunge im Gehäuse
-zunge_l   = 12;     // Länge der Federzunge (Schlitztiefe)
-schlitz   = 1.0;    // Schlitzbreite neben der Zunge
+/* [Haken oben] */
+haken_x   = [15, 65];  // Mitte der Haken
+haken_b   = 10;     // Breite
+haken_steg = 3;     // Stärke des Stegs (in y)
+haken_hoehe = 9.5;  // Oberkante der Hakenspitze über der Wand
+haken_spitze = 2;   // Stärke der Spitze (in z)
+haken_ueber = 2.5;  // Spitze ragt so weit über den Steg (= Einhängeweg)
+riegel_h  = 3.5;    // Riegel im Gehäuse (in y)
+riegel_spiel = 0.3;
 
-/* [Lehre] */
-lehre_t   = 10;     // Tiefe der Montagelehre
+/* [Laschen unten (Gehäuse festschrauben)] */
+lasche_x  = [5.2, 74.8]; // links/rechts neben der Display-Platine
+lasche_b  = 4.4;
+lasche_l  = 5.6;    // Tiefe in y
+lasche_z  = 5.0;    // Höhe über der Wand
+lasche_loch = 1.8;  // Kernloch für Blechschraube 2,2 mm
+gehaeuse_loch = 2.6;
+gehaeuse_senk = 4.6;
 
-/* [Lüftung] */
-lueftung  = true;
+/* [Display-Befestigung] */
+dl_rand_kurz = 3.25;  // Lochmitte ab kurzer Platinenkante (Zeichnung)
+dl_rand_lang = 3.75;  // Lochmitte ab langer Platinenkante (Zeichnung)
+dl_schraube = 2.7;    // Durchgang M2,5 (NACHMESSEN: Gewinde der Abstandsbolzen)
+dl_d      = 2.5;      // Stärke der Laschen
+dl_auge   = 0.8;      // Auflageauge um das Loch (Abstand zu SMD-Bauteilen)
+dl_b      = 10;       // Laschenbreite (in y)
 
 $fn = 48;
 eps = 0.01;
 
 // ---------------- abgeleitete Größen ----------------
-T     = adapter_d + klemm_d + luft + display_bautiefe;  // Gesamttiefe ab Wand
+T     = platte_d + luft + display_bautiefe;  // Gesamttiefe ab Wand
 gx    = (B - glas_b) / 2;          // Glas links
 gy    = rand_unten;                // Glas unten
 tasche = glas_dicke + klebeband;   // Tiefe Glastasche
 dose_y = [H/2 - dosen_abstand/2, H/2 + dosen_abstand/2];
-schr_x = [B/2 - schrauben_abstand/2, B/2 + schrauben_abstand/2];
 radar_y = (gy + glas_h + H) / 2;
-ax0   = wand + seiten_spiel;       // Adapter Außenkante links
+px0   = wand + platte_spiel;       // Grundplatte links
+py0   = wand + 0.1;                // Grundplatte unten (Laschen liegen an der Bodenwand an)
+py1   = H - wand - riegel_h - riegel_spiel;  // Grundplatte oben = Oberkante Hakensteg
+pcb_z = T - pcb_tiefe;             // Rückseite der Display-Platine
+dl_x  = [B/2 - pcb_b/2 + dl_rand_lang, B/2 + pcb_b/2 - dl_rand_lang];
+dl_y  = [gy + dl_rand_kurz, gy + pcb_h - dl_rand_kurz];
+riegel_z0 = platte_d + 0.4;
+riegel_z1 = haken_hoehe - haken_spitze - 0.4;
 
 echo(str("Gehäusetiefe ab Wand: ", T, " mm"));
-echo(str("Radar Mitte y: ", radar_y, " mm,  oberer Rand: ", H - gy - glas_h, " mm"));
+echo(str("Display-Laschen z: ", pcb_z - dl_auge - dl_d, " .. ", pcb_z, " mm"));
+assert(pcb_z - dl_auge - dl_d > lasche_z + 0.3, "Display-Laschen stoßen an die Laschen der Grundplatte");
 
 // ---------------- Hilfsmodule ----------------
 module rr(b, h, r) { offset(r) offset(-r) square([b, h]); }
 module rr_c(b, h, r) { translate([-b/2, -h/2]) rr(b, h, r); }
 
-// Dreiecksprofil in der x/z-Ebene, entlang y extrudiert (y0..y0+len)
-module prisma_y(y0, len, pts) {
-    translate([0, y0 + len, 0]) rotate([90, 0, 0]) linear_extrude(len) polygon(pts);
-}
+// Langloch (2D) von p1 nach p2
+module langloch(p1, p2, d) { hull() { translate(p1) circle(d = d); translate(p2) circle(d = d); } }
 
-// Rastnut (im Gehäuse) bzw. Rastnase (am Adapter); x0 = Fläche, dir = -1 links / +1 rechts
-module rast_profil(x0, dir, h, b, zc) {
-    polygon([[x0, zc - b/2], [x0 + dir * h, zc], [x0, zc + b/2]]);
+// ---------------- Grundplatte ----------------
+module grundplatte() {
+    difference() {
+        union() {
+            translate([px0, py0, 0]) cube([B - 2*px0, py1 - py0, platte_d]);
+            // Haken oben: Steg nach vorne, Spitze nach oben
+            for (hx = haken_x) {
+                translate([hx - haken_b/2, py1 - haken_steg, 0])
+                    cube([haken_b, haken_steg, haken_hoehe]);
+                translate([hx - haken_b/2, py1 - haken_steg, haken_hoehe - haken_spitze])
+                    cube([haken_b, haken_steg + haken_ueber, haken_spitze]);
+            }
+            // Laschen unten
+            for (lx = lasche_x)
+                translate([lx - lasche_b/2, py0, 0]) cube([lasche_b, lasche_l, lasche_z]);
+        }
+        // Kabeldurchbrüche
+        for (yc = dose_y) translate([B/2, yc, -1]) cylinder(d = kabel_d, h = platte_d + 2);
+        // Langlöcher mit Senkung: links/rechts senkrecht, oben/unten waagerecht
+        for (yc = dose_y) {
+            for (p = [[B/2 - schrauben_abstand/2, yc, 0], [B/2 + schrauben_abstand/2, yc, 0],
+                      [B/2, yc - schrauben_abstand/2, 1], [B/2, yc + schrauben_abstand/2, 1]]) {
+                v = p[2] == 0 ? [0, verstell] : [verstell, 0];
+                translate([p[0], p[1], -1]) linear_extrude(platte_d + 2) langloch(-v, v, schraube_d);
+                translate([p[0], p[1], platte_d - senk_t]) hull() for (s = [-1, 1])
+                    translate(s * [v[0], v[1], 0]) cylinder(d1 = schraube_d, d2 = senk_d, h = senk_t + eps);
+            }
+        }
+        // Kernlöcher in den Laschen (Schraube kommt von unten)
+        for (lx = lasche_x)
+            translate([lx, py0 - 1, lasche_z / 2]) rotate([-90, 0, 0]) cylinder(d = lasche_loch, h = lasche_l);
+        // Markierung "oben"
+        translate([B/2, py1 - 6, platte_d - 0.6]) linear_extrude(1) polygon([[-3, -2], [3, -2], [0, 2]]);
+    }
 }
 
 // ---------------- Frontgehäuse ----------------
@@ -118,26 +158,6 @@ module koerper(tiefe) {
     hull() {
         linear_extrude(tiefe - fase) rr(B, H, eck_r);
         translate([fase, fase, 0]) linear_extrude(tiefe) rr(B - 2*fase, H - 2*fase, eck_r - fase);
-    }
-}
-
-// Federzungen mit Rastnut in beiden Seitenwänden (für Gehäuse und Lehre)
-module zungen_schnitt(laenge) {
-    for (yc = dose_y) {
-        // Schlitze links/rechts der Zunge
-        for (ys = [yc - zunge_b/2 - schlitz, yc + zunge_b/2]) {
-            translate([-1, ys, -1]) cube([wand + 1 + eps, schlitz, laenge + 1]);
-            translate([B - wand - eps, ys, -1]) cube([wand + 1, schlitz, laenge + 1]);
-        }
-        // Rastnut innen
-        prisma_y(yc - zunge_b/2, zunge_b, [
-            [wand + eps, rast_z - rast_breite/2 - 0.1],
-            [wand - rast_hoehe - 0.1, rast_z],
-            [wand + eps, rast_z + rast_breite/2 + 0.1]]);
-        prisma_y(yc - zunge_b/2, zunge_b, [
-            [B - wand - eps, rast_z - rast_breite/2 - 0.1],
-            [B - wand + rast_hoehe + 0.1, rast_z],
-            [B - wand - eps, rast_z + rast_breite/2 + 0.1]]);
     }
 }
 
@@ -149,6 +169,32 @@ module radar_dom() {
             rr_c(radar_b + 2*radar_spiel + 2*wd, radar_h + 2*radar_spiel + 2*wd, 1);
 }
 
+// Laschen innen, an denen die Display-Platine angeschraubt wird
+module display_laschen() {
+    z1 = pcb_z - dl_auge;
+    for (x = dl_x, y = dl_y) {
+        links = x < B/2;
+        x0 = links ? wand - eps : x - 4;
+        x1 = links ? x + 4 : B - wand + eps;
+        y0 = max(wand - eps, y - dl_b/2);
+        difference() {
+            union() {
+                translate([x0, y0, z1 - dl_d]) cube([x1 - x0, y + dl_b/2 - y0, dl_d]);
+                // Auflageauge, damit die Lasche nur am Loch aufliegt
+                translate([x, y, z1 - eps]) cylinder(d = 6, h = dl_auge + eps);
+            }
+            translate([x, y, z1 - dl_d - 1]) cylinder(d = dl_schraube, h = dl_d + dl_auge + 2);
+        }
+    }
+}
+
+// Riegel oben, die hinter die Haken der Grundplatte greifen
+module riegel() {
+    for (hx = haken_x)
+        translate([hx - haken_b/2 - 2, py1 + riegel_spiel, riegel_z0])
+            cube([haken_b + 4, H - wand - py1 - riegel_spiel + eps, riegel_z1 - riegel_z0]);
+}
+
 module gehaeuse() {
     difference() {
         union() {
@@ -157,6 +203,8 @@ module gehaeuse() {
                 translate([wand, wand, -1]) cube([B - 2*wand, H - 2*wand, T - haut + 1]);
             }
             radar_dom();
+            display_laschen();
+            riegel();
         }
         // Glastasche (Display vorne bündig)
         translate([gx - glas_spiel, gy - glas_spiel, T - tasche])
@@ -171,100 +219,35 @@ module gehaeuse() {
         translate([B/2, radar_y, -1])
             linear_extrude(T - radar_fenster + 1)
                 rr_c(radar_b + 2*radar_spiel, radar_h + 2*radar_spiel, 0.5);
-        // USB-C Servicezugang unten
-        if (usb_schlitz) for (dx = [-usb_abstand/2, usb_abstand/2])
-            translate([B/2 + dx - usb_b/2, -1, T - usb_tiefe - usb_h/2])
-                cube([usb_b, gy + 2, usb_h]);
-        // Lüftungsschlitze oben und unten
-        if (lueftung) for (x0 = [9, B - 9 - 13], zr = [6, 9, 12]) {
-            translate([x0, -1, zr]) cube([13, wand + 2, 1.6]);
-            translate([x0, H - wand - 1, zr]) cube([13, wand + 2, 1.6]);
+        // Schraublöcher unten (mit Senkung außen)
+        for (lx = lasche_x) translate([lx, 0, lasche_z / 2]) rotate([-90, 0, 0]) {
+            translate([0, 0, -1]) cylinder(d = gehaeuse_loch, h = wand + 2);
+            translate([0, 0, -eps]) cylinder(d1 = gehaeuse_senk, d2 = gehaeuse_loch, h = (gehaeuse_senk - gehaeuse_loch) / 2);
         }
-        // Federzungen + Rastnuten
-        zungen_schnitt(zunge_l);
-        // Hebelkerbe unten mittig zum Abnehmen
-        translate([B/2 - 4, -1, -1]) cube([8, wand + 2, 1.6]);
-    }
-}
-
-// ---------------- Dosenadapter ----------------
-module adapter() {
-    lang_loch = 2 * (verstell + schraube_d/2);
-    difference() {
-        union() {
-            // Schraubenblöcke
-            translate([ax0, -adapter_h/2, 0]) cube([block_b - ax0, adapter_h, adapter_d]);
-            translate([B - block_b, -adapter_h/2, 0]) cube([block_b - ax0, adapter_h, adapter_d]);
-            // Querstege
-            for (ys = [-adapter_h/2, adapter_h/2 - steg])
-                translate([block_b - eps, ys, 0]) cube([B - 2*block_b + 2*eps, steg, adapter_d]);
-            // Rastnasen an den Außenkanten
-            prisma_y(-adapter_h/2 + 1, adapter_h - 2, [
-                [ax0 + eps, rast_z - rast_breite/2],
-                [ax0 - rast_hoehe, rast_z],
-                [ax0 + eps, rast_z + rast_breite/2]]);
-            prisma_y(-adapter_h/2 + 1, adapter_h - 2, [
-                [B - ax0 - eps, rast_z - rast_breite/2],
-                [B - ax0 + rast_hoehe, rast_z],
-                [B - ax0 - eps, rast_z + rast_breite/2]]);
-        }
-        // große Langlöcher: ±verstell in x, y und Drehung
-        for (sx = schr_x)
-            translate([sx, 0, -1]) linear_extrude(adapter_d + 2)
-                rr_c(lang_loch, lang_loch, schraube_d/2);
-        // Markierung "oben" (kleiner Pfeil eingraviert)
-        translate([B/2, adapter_h/2 - steg/2, adapter_d - 0.6])
-            linear_extrude(1) polygon([[-2, -1.5], [2, -1.5], [0, 1.5]]);
-    }
-}
-
-// ---------------- Klemmplatte ----------------
-// Schraube im Ursprung, Platte ragt nach +x (Richtung Dosenmitte)
-module klemmplatte() {
-    difference() {
-        translate([-klemm_aussen, -klemm_hb, 0])
-            linear_extrude(klemm_d) rr(klemm_aussen + klemm_innen, 2*klemm_hb, 1.5);
-        translate([0, 0, -1]) cylinder(d = schraube_d, h = klemm_d + 2);
-        if (senkkopf)
-            translate([0, 0, klemm_d - 1.6]) cylinder(d1 = schraube_d, d2 = 6.4, h = 1.6 + eps);
-    }
-}
-
-// ---------------- Montagelehre ----------------
-module lehre() {
-    difference() {
-        union() {
-            difference() {
-                linear_extrude(lehre_t) rr(B, H, eck_r);
-                translate([wand, wand, -1]) cube([B - 2*wand, H - 2*wand, lehre_t + 2]);
-            }
-            // Querstege vorne (oben, Mitte, unten) für Steifigkeit
-            for (ys = [wand - eps, H/2 - 4, H - wand - 8 + eps])
-                translate([0, ys, lehre_t - 2]) cube([B, 8, 2]);
-        }
-        zungen_schnitt(lehre_t - 3);
-        // Mittenmarken oben/unten für den Anriss an der Wand
-        for (ys = [-1, H - 3]) translate([B/2 - 0.5, ys, -1]) cube([1, 4, lehre_t + 2]);
     }
 }
 
 // ---------------- Dummy-Bauteile (nur Ansicht) ----------------
 module display_dummy() {
     color("#111") translate([gx, gy, T - tasche + klebeband]) cube([glas_b, glas_h, glas_dicke]);
-    color("#1f4fa0") translate([B/2 - pcb_b/2, gy, T - display_bautiefe])
-        cube([pcb_b, pcb_h, display_bautiefe - tasche - 2]);
+    // LCD-Modul und Platine (Platinenrückseite bei pcb_z)
+    color("#333") translate([gx + 2, gy + 2, pcb_z + 1.6]) cube([glas_b - 4, glas_h - 4, T - tasche - pcb_z - 1.6]);
+    color("#1f4fa0") difference() {
+        translate([B/2 - pcb_b/2, gy, pcb_z]) cube([pcb_b, pcb_h, 1.6]);
+        for (x = dl_x, y = dl_y) translate([x, y, pcb_z - 1]) cylinder(d = dl_schraube, h = 4);
+    }
+    // Bauteile auf der Rückseite (Stiftleiste, USB-C), nicht in den Ecken
+    color("#1f4fa0", 0.7) translate([B/2 - pcb_b/2 + 9, gy + 12, T - display_bautiefe])
+        cube([pcb_b - 18, pcb_h - 24, pcb_z - (T - display_bautiefe)]);
+    // Schrauben M2,5 von hinten
+    color("#888") for (x = dl_x, y = dl_y) translate([x, y, pcb_z - dl_auge - dl_d - 1.7]) {
+        cylinder(d = 4.5, h = 1.7);
+        cylinder(d = 2.4, h = 1.7 + dl_d + dl_auge + 1.6 + 2);
+    }
 }
 module radar_dummy() {
     color("#2a8a3a") translate([B/2 - radar_b/2, radar_y - radar_h/2, T - radar_fenster - radar_d])
         cube([radar_b, radar_h, radar_d]);
-}
-module adapter_satz(z = 0) {
-    for (yc = dose_y) translate([0, yc, z]) {
-        color("#f0a030") adapter();
-        color("#c0c0c0") for (sx = schr_x)
-            translate([sx, 0, adapter_d])
-                if (sx < B/2) klemmplatte(); else mirror([1, 0, 0]) klemmplatte();
-    }
 }
 module wand_dummy() {
     color("#ddd", 0.6) difference() {
@@ -276,43 +259,36 @@ module wand_dummy() {
 }
 
 // ---------------- Ausgabe ----------------
-if (teil == "gehaeuse")        gehaeuse();
-else if (teil == "adapter")    adapter();
-else if (teil == "klemmplatte") klemmplatte();
-else if (teil == "lehre")      lehre();
-else if (teil == "montiert") {
+schnitt_x = 15;  // [5.2 = Lasche unten, 15 = Haken oben, 11.5 = Display-Lasche]
+
+module alles() {
     wand_dummy();
-    adapter_satz();
+    color("#f0a030") grundplatte();
     color("#eeeeee") gehaeuse();
     display_dummy();
     radar_dummy();
 }
+
+if (teil == "gehaeuse")         gehaeuse();
+else if (teil == "grundplatte") grundplatte();
+else if (teil == "montiert")    alles();
 else if (teil == "schnitt") {
-    // Querschnitt durch die untere Dose (Rastung + Tiefen prüfen)
-    yc = dose_y[0];
     intersection() {
-        translate([-10, yc - 0.5, -50]) cube([B + 20, 1, 100]);
-        union() {
-            wand_dummy();
-            color("#eeeeee") gehaeuse();
-            adapter_satz();
-            display_dummy();
-        }
+        translate([schnitt_x - 0.5, -20, -50]) cube([1, H + 40, 100]);
+        alles();
     }
 }
 else if (teil == "druckplatte") {
-    // Gehäuse mit der Front nach unten drucken
+    // Gehäuse mit der Front nach unten, Grundplatte flach
     translate([0, 0, T]) mirror([0, 0, 1]) gehaeuse();
-    translate([B + 10, 0, 0]) adapter();
-    translate([B + 10, 45, 0]) adapter();
-    for (i = [0:3]) translate([B + 20 + i * 22, 90, 0]) klemmplatte();
+    translate([B + 10, 0, 0]) grundplatte();
 }
 else { // explosion
     wand_dummy();
-    adapter_satz();
-    translate([0, 0, 35]) {
+    color("#f0a030") grundplatte();
+    translate([0, 0, 40]) {
         color("#eeeeee") gehaeuse();
         radar_dummy();
     }
-    translate([0, 0, 70]) display_dummy();
+    translate([0, 0, 75]) display_dummy();
 }

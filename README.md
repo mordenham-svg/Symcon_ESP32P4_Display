@@ -13,28 +13,30 @@ Wanddisplay als Ersatz für einen Doppelschalter (zwei Unterputzdosen senkrecht,
 
 | Teil | Anzahl | Beschreibung |
 |---|---|---|
-| `gehaeuse.stl` | 1 | Frontgehäuse, Display vorne bündig, Radar oben, USB-C-Zugang unten |
-| `adapter.stl` | 2 | Dosenadapter, ±3 mm verstellbar in x/y und drehbar |
-| `klemmplatte.stl` | 4 | Klemmplatten für die Geräteschrauben 3,2 mm (Senkkopf) |
-| `lehre.stl` | 1 | Montagelehre zum Ausrichten der beiden Adapter |
+| `grundplatte.stl` | 1 | Wird auf beide Dosen geschraubt: je Dose 4 Langlöcher (±3 mm) mit Senkung, Kabeldurchbrüche, oben 2 Haken, unten 2 Laschen mit Schraubloch |
+| `gehaeuse.stl` | 1 | Frontgehäuse, Display vorne bündig, Radar oben; innen 4 Laschen zum Anschrauben der Display-Platine, oben 2 Riegel zum Einhaken, unten 2 Schraublöcher. Keine Lüftungs- oder USB-Öffnungen. |
 
-Druck: PETG oder ASA, Gehäuse mit der Front nach unten.
+Druck: PETG oder ASA. Gehäuse mit der Front nach unten, Grundplatte flach (die Hakenspitzen ragen 2,5 mm frei über – ggf. Stützstruktur).
+
+![Grundplatte](gehaeuse/vorschau/grundplatte.png)
 
 ### Montage
 
-1. Adapter mit Klemmplatten lose an die Dosen schrauben.
-2. Lehre auf beide Adapter klipsen, mit der Wasserwaage ausrichten, Mittenmarken auf den Anriss.
-3. Schrauben durch den offenen Rahmen festziehen, Lehre abziehen.
-4. Kabel anschließen, Gehäuse aufklipsen.
+1. Grundplatte mit den Gerätschrauben (3,2 mm, Senkkopf) auf beide Dosen schrauben, Pfeil nach oben, mit der Wasserwaage ausrichten. Je Dose reichen 2 Schrauben (links/rechts **oder** oben/unten).
+2. Display-Platine von hinten an die 4 Laschen im Gehäuse schrauben: die Eckschrauben der Platine durch etwas längere ersetzen (M2,5, ca. 2,5 mm länger), die durch Lasche und Platine in die Abstandsbolzen greifen.
+3. Radar einsetzen, Kabel anschließen.
+4. Gehäuse oben leicht schräg ansetzen, nach unten in die Haken der Grundplatte einhängen und unten an die Wand klappen.
+5. Von unten mit 2 Blechschrauben 2,2 × 6,5 mm (Senkkopf) an den Laschen der Grundplatte festschrauben.
 
 ### Vor dem Druck nachmessen
 
 - `glas_dicke` (geschätzt 1,6 mm): bestimmt, ob das Display bündig sitzt
-- `display_bautiefe` (geschätzt 13,5 mm): Glasfront bis hinterstes Bauteil, ergibt die Gehäusetiefe
-- `usb_tiefe`: Lage der USB-C-Buchsen in der Tiefe
+- `display_bautiefe` (geschätzt 13,5 mm): Glasfront bis hinterstes Bauteil, ergibt die Gehäusetiefe (17,5 mm ab Wand)
+- `pcb_tiefe` (geschätzt 8,5 mm): Glasfront bis Rückseite der Platine – darauf liegen die Display-Laschen
+- Lage und Gewinde der 4 Platinenlöcher (`dl_rand_kurz`, `dl_rand_lang`, `dl_schraube`; aus der Waveshare-Zeichnung abgelesen)
 - Die 40-polige Stiftleiste muss gekürzt werden (Kabel direkt anlöten) oder `display_bautiefe` erhöhen.
 
-Mit `teil = "schnitt"` lassen sich Rastung und Abstände im Querschnitt prüfen.
+Mit `teil = "schnitt"` und `schnitt_x` (15 = Haken, 5.2 = Lasche unten, 11.5 = Display-Lasche) lassen sich die Details im Querschnitt prüfen.
 
 ## Firmware
 
