@@ -82,10 +82,13 @@ gehaeuse_senk = 4.6;
 /* [Display-Befestigung] */
 dl_rand_kurz = 3.25;  // Lochmitte ab kurzer Platinenkante (Zeichnung)
 dl_rand_lang = 3.75;  // Lochmitte ab langer Platinenkante (Zeichnung)
-dl_schraube = 2.7;    // Durchgang M2,5 (NACHMESSEN: Gewinde der Abstandsbolzen)
+dl_schraube = 2.7;    // Loch in der Display-Platine (nur Ansicht)
+dl_loch   = 6;        // Loch in den Laschen
 dl_d      = 2.5;      // Stärke der Laschen
-dl_auge   = 0.8;      // Auflageauge um das Loch (Abstand zu SMD-Bauteilen)
-dl_b      = 10;       // Laschenbreite (in y)
+dl_auge   = 0.8;      // Auflagering um das Loch (Abstand zu SMD-Bauteilen)
+dl_auge_d = dl_loch + 3; // Außendurchmesser des Auflagerings
+dl_b      = 14;       // Laschenbreite (in y)
+dl_innen  = 6.5;      // Lasche reicht so weit über die Lochmitte nach innen (in x)
 
 $fn = 48;
 eps = 0.01;
@@ -174,16 +177,16 @@ module display_laschen() {
     z1 = pcb_z - dl_auge;
     for (x = dl_x, y = dl_y) {
         links = x < B/2;
-        x0 = links ? wand - eps : x - 4;
-        x1 = links ? x + 4 : B - wand + eps;
+        x0 = links ? wand - eps : x - dl_innen;
+        x1 = links ? x + dl_innen : B - wand + eps;
         y0 = max(wand - eps, y - dl_b/2);
         difference() {
             union() {
                 translate([x0, y0, z1 - dl_d]) cube([x1 - x0, y + dl_b/2 - y0, dl_d]);
                 // Auflageauge, damit die Lasche nur am Loch aufliegt
-                translate([x, y, z1 - eps]) cylinder(d = 6, h = dl_auge + eps);
+                translate([x, y, z1 - eps]) cylinder(d = dl_auge_d, h = dl_auge + eps);
             }
-            translate([x, y, z1 - dl_d - 1]) cylinder(d = dl_schraube, h = dl_d + dl_auge + 2);
+            translate([x, y, z1 - dl_d - 1]) cylinder(d = dl_loch, h = dl_d + dl_auge + 2);
         }
     }
 }

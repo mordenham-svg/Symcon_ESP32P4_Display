@@ -14,7 +14,7 @@ Wanddisplay als Ersatz für einen Doppelschalter (zwei Unterputzdosen senkrecht,
 | Teil | Anzahl | Beschreibung |
 |---|---|---|
 | `grundplatte.stl` | 1 | Wird auf beide Dosen geschraubt: je Dose 4 Langlöcher (±3 mm) mit Senkung, Kabeldurchbrüche, oben 2 Haken, unten 2 Laschen mit Schraubloch |
-| `gehaeuse.stl` | 1 | Frontgehäuse, Display vorne bündig, Radar oben; innen 4 Laschen zum Anschrauben der Display-Platine, oben 2 Riegel zum Einhaken, unten 2 Schraublöcher. Keine Lüftungs- oder USB-Öffnungen. |
+| `gehaeuse.stl` | 1 | Frontgehäuse, Display vorne bündig, Radar oben; innen 4 Laschen (14 mm breit, Loch Ø6 mm) zum Anschrauben der Display-Platine, oben 2 Riegel zum Einhaken, unten 2 Schraublöcher. Keine Lüftungs- oder USB-Öffnungen. |
 
 Druck: PETG oder ASA. Gehäuse mit der Front nach unten, Grundplatte flach (die Hakenspitzen ragen 2,5 mm frei über – ggf. Stützstruktur).
 
@@ -23,7 +23,7 @@ Druck: PETG oder ASA. Gehäuse mit der Front nach unten, Grundplatte flach (die 
 ### Montage
 
 1. Grundplatte mit den Gerätschrauben (3,2 mm, Senkkopf) auf beide Dosen schrauben, Pfeil nach oben, mit der Wasserwaage ausrichten. Je Dose reichen 2 Schrauben (links/rechts **oder** oben/unten).
-2. Display-Platine von hinten an die 4 Laschen im Gehäuse schrauben: die Eckschrauben der Platine durch etwas längere ersetzen (M2,5, ca. 2,5 mm länger), die durch Lasche und Platine in die Abstandsbolzen greifen.
+2. Display-Platine von hinten an die 4 Laschen im Gehäuse schrauben: die Eckschrauben der Platine durch etwas längere ersetzen (M2,5, ca. 2,5 mm länger), die durch Lasche und Platine in die Abstandsbolzen greifen. Die Löcher in den Laschen haben 6 mm: unter den Schraubenkopf gehört eine große Unterlegscheibe (z. B. M2,5 DIN 9021, Ø8 mm). Lochgröße und Laschenbreite: `dl_loch`, `dl_b`.
 3. Radar einsetzen, Kabel anschließen.
 4. Gehäuse oben leicht schräg ansetzen, nach unten in die Haken der Grundplatte einhängen und unten an die Wand klappen.
 5. Von unten mit 2 Blechschrauben 2,2 × 6,5 mm (Senkkopf) an den Laschen der Grundplatte festschrauben.
