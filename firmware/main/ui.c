@@ -298,6 +298,52 @@ static void dialog_oeffnen(int id)
     lv_obj_center(ok_lbl);
 }
 
+/* Dimmer: Einzelklick oeffnet den Regler erst, wenn kein zweiter Klick folgt */
+#define DOPPELKLICK_MS 400
+static lv_timer_t *s_klick_timer;
+
+static void dimmer_einzelklick(lv_timer_t *t)
+{
+    int id = (int)(intptr_t)lv_timer_get_user_data(t);
+    s_klick_timer = NULL;
+    if (s_k[id].obj) {
+        dialog_oeffnen(id);
+    }
+}
+
+/* Doppelklick: an -> Minimum, aus -> Maximum */
+static void dimmer_umschalten(int id)
+{
+    kachel_t *k = &s_k[id];
+    wert_t *w = &s_wert[id];
+    bool an = w->gueltig && w->v > k->min;
+    float ziel = an ? k->min : k->max;
+    char s[16];
+    snprintf(s, sizeof(s), "%g", (double)ziel);
+    mqtt_aktion(id, s);
+    /* sofort anzeigen, Symcon bestaetigt mit dem neuen Wert */
+    w->v = ziel;
+    w->an = !an;
+    w->gueltig = true;
+    kachel_darstellen(id);
+}
+
+static void dimmer_event(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_klick_timer) {
+        lv_timer_delete(s_klick_timer);
+        s_klick_timer = NULL;
+    }
+    if (lv_event_get_code(e) == LV_EVENT_DOUBLE_CLICKED) {
+        dimmer_umschalten(id);
+    } else {
+        s_klick_timer = lv_timer_create(dimmer_einzelklick, DOPPELKLICK_MS, (void *)(intptr_t)id);
+        lv_timer_set_repeat_count(s_klick_timer, 1);
+        lv_timer_set_auto_delete(s_klick_timer, true);
+    }
+}
+
 static void kachel_event(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
@@ -312,9 +358,6 @@ static void kachel_event(lv_event_t *e)
         break;
     case KT_TASTER:
         mqtt_aktion(id, "1");
-        break;
-    case KT_DIMMER:
-        dialog_oeffnen(id);
         break;
     default:
         break;
@@ -357,7 +400,10 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
     /* von oben nach unten: Beschriftung, Symbol, Zustand */
     lv_obj_set_flex_align(o, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    if (k->typ != KT_ANZEIGE) {
+    if (k->typ == KT_DIMMER) {
+        lv_obj_add_event_cb(o, dimmer_event, LV_EVENT_SINGLE_CLICKED, (void *)(intptr_t)id);
+        lv_obj_add_event_cb(o, dimmer_event, LV_EVENT_DOUBLE_CLICKED, (void *)(intptr_t)id);
+    } else if (k->typ != KT_ANZEIGE) {
         lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
     }
     k->text_max = f.text_max;
@@ -546,6 +592,10 @@ void ui_konfig_uebernehmen(const char *json)
 
     /* alte Oberflaeche abbauen */
     dialog_schliessen();
+    if (s_klick_timer) {
+        lv_timer_delete(s_klick_timer);
+        s_klick_timer = NULL;
+    }
     lv_obj_t *scr = s_haupt;   /* nicht lv_screen_active(): evtl. ist die Einrichtung offen */
     lv_obj_clean(scr);
     s_warte_lbl = NULL;

@@ -95,7 +95,7 @@ Ordner `Wanddisplay/` (IP-Symcon 8).
 | Schalter | Antippen schaltet die Bool-Variable um (über deren Aktion), Farbe aktiv bei „an“ |
 | Anzeige | Zeigt den formatierten Wert der Variable (z. B. „21,5 °C“) |
 | Taster/Skript | Startet das Skript (`$_IPS['KACHEL']` = Kachel-ID) oder setzt die Variable auf true |
-| Dimmer/Wert | Antippen öffnet einen Schieberegler (Min–Max), der Wert geht an die Aktion der Variable |
+| Dimmer/Wert | Antippen öffnet einen Schieberegler (Min–Max), der Wert geht an die Aktion der Variable. Doppelt antippen: an → Min (aus), aus → Max |
 
 Änderungen an den Variablen gehen sofort ans Display. Das Modul legt außerdem die Variablen **Online** und **Anwesenheit** (Radar) an.
 
