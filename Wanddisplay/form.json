@@ -126,6 +126,8 @@
                   "edit": { "type": "SelectScript" } },
                 { "caption": "Symbol", "name": "Symbol", "width": "120px", "add": "",
                   "edit": { "type": "SelectIcon" } },
+                { "caption": "Symbol aktiv", "name": "SymbolAktiv", "width": "120px", "add": "",
+                  "edit": { "type": "SelectIcon" } },
                 { "caption": "Farbe", "name": "Farbe", "width": "90px", "add": -1,
                   "edit": { "type": "SelectColor", "allowTransparent": true } },
                 { "caption": "Farbe aktiv", "name": "FarbeAktiv", "width": "90px", "add": -1,

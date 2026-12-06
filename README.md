@@ -87,7 +87,7 @@ Ordner `Wanddisplay/` (IP-Symcon 8).
 
 - **Anzeige:** Nachlaufzeit, Helligkeit, Radar-Entfernung, **Temperatur in der Kopfzeile** (beliebige Variable, wird formatiert angezeigt).
 - **Seiten:** Name, Spalten und Zeilen (2–8). Auf dem Display wird zwischen den Seiten gewischt.
-- **Kacheln:** Seite, Spalte, Zeile, Breite/Höhe in Zellen, Typ, Beschriftung, Variable, Skript, Symbol, Farbe, Farbe aktiv, Min/Max.
+- **Kacheln:** Seite, Spalte, Zeile, Breite/Höhe in Zellen, Typ, Beschriftung, Variable, Skript, Symbol, Symbol aktiv, Farbe, Farbe aktiv, Min/Max. *Symbol aktiv* erscheint, solange der Zustand „an“ ist (Bool true bzw. Wert über Min), z. B. Glühbirne aus/an oder Fenster zu/offen; leer = immer *Symbol*.
   Aufbau einer Kachel von oben nach unten: Beschriftung, Symbol, Zustand. Die Beschriftung wird so groß wie möglich dargestellt und bei langem Text automatisch kleiner (bei mehreren Wörtern auch zweizeilig).
 
 | Typ | Verhalten |

@@ -142,6 +142,7 @@ class Wanddisplay extends IPSModule
                 'typ'      => (string) $k['Typ'],
                 'text'     => (string) $k['Text'],
                 'icon'     => (string) $k['Symbol'],
+                'icon_an'  => (string) ($k['SymbolAktiv'] ?? ''),   // leer = wie Symbol
                 'farbe'    => $this->farbe((int) $k['Farbe']),
                 'farbe_an' => $this->farbe((int) $k['FarbeAktiv']),
                 'min'      => (float) $k['Min'],

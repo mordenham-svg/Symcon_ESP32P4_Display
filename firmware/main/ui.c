@@ -44,6 +44,7 @@ typedef struct {
     uint32_t farbe, farbe_an;
     float min, max;
     int text_max;          /* groesste Schrift fuer die Beschriftung (px) */
+    char sym[5], sym_an[5];/* Symbol normal / aktiv (UTF-8), leer = nicht gesetzt */
     char text[40];
 } kachel_t;
 
@@ -203,6 +204,14 @@ static void kachel_darstellen(int id)
     uint32_t bg = aktiv ? k->farbe_an : k->farbe;
     lv_obj_set_style_bg_color(k->obj, lv_color_hex(bg), 0);
     lv_obj_set_style_text_color(k->obj, text_farbe_fuer(bg), 0);
+    if (k->icon_lbl) {
+        /* Symbol aktiv, wenn der Zustand "an" ist (z. B. Bool true) */
+        bool an = w->gueltig && w->an;
+        const char *sym = (an && k->sym_an[0]) ? k->sym_an : (k->sym[0] ? k->sym : k->sym_an);
+        if (strcmp(lv_label_get_text(k->icon_lbl), sym) != 0) {
+            lv_label_set_text(k->icon_lbl, sym);
+        }
+    }
     if (k->wert_lbl) {
         char t[64];
         text_anpassen(t, sizeof(t), w->gueltig ? w->t : "--");
@@ -441,10 +450,15 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
         /* endgueltige Groesse, sobald die Kachel ihre Masse kennt */
         lv_obj_add_event_cb(o, kachel_groesse_event, LV_EVENT_SIZE_CHANGED, (void *)(intptr_t)id);
     }
-    char sym[5];
-    if (schrift_symbol_utf8(text(kj, "icon"), sym)) {
+    if (!schrift_symbol_utf8(text(kj, "icon"), k->sym)) {
+        k->sym[0] = 0;
+    }
+    if (!schrift_symbol_utf8(text(kj, "icon_an"), k->sym_an)) {
+        k->sym_an[0] = 0;
+    }
+    if (k->sym[0] || k->sym_an[0]) {
         k->icon_lbl = lv_label_create(o);
-        lv_label_set_text(k->icon_lbl, sym);
+        lv_label_set_text(k->icon_lbl, k->sym[0] ? k->sym : k->sym_an);
         lv_obj_set_style_text_font(k->icon_lbl, f.icon, 0);
     }
     if (k->typ != KT_TASTER) {
