@@ -253,12 +253,13 @@ static void dialog_oeffnen(int id)
     lv_obj_add_flag(s_dialog, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t *p = lv_obj_create(s_dialog);
-    lv_obj_set_size(p, 560, 1000);
+    lv_obj_set_size(p, 600, 1120);
     lv_obj_center(p);
     lv_obj_set_style_bg_color(p, lv_color_hex(FARBE_KACHEL), 0);
     lv_obj_set_style_border_width(p, 0, 0);
     lv_obj_set_style_radius(p, 36, 0);
-    lv_obj_set_style_pad_all(p, 32, 0);
+    lv_obj_set_style_pad_all(p, 36, 0);
+    lv_obj_set_style_pad_row(p, 16, 0);
     lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
@@ -274,8 +275,11 @@ static void dialog_oeffnen(int id)
     lv_obj_set_style_text_font(wert, schrift_text(48), 0);
     lv_obj_set_style_text_color(wert, lv_color_hex(FARBE_TEXT_HELL), 0);
 
+    /* Regler fuellt den Platz zwischen Wert und OK; Rand oben/unten fuer den Knopf des Reglers */
     lv_obj_t *regler = lv_slider_create(p);
-    lv_obj_set_size(regler, 120, 600);
+    lv_obj_set_width(regler, 130);
+    lv_obj_set_flex_grow(regler, 1);
+    lv_obj_set_style_margin_ver(regler, 48, 0);
     lv_slider_set_range(regler, (int32_t)k->min, (int32_t)k->max);
     int32_t akt = s_wert[id].gueltig ? (int32_t)s_wert[id].v : (int32_t)k->min;
     lv_slider_set_value(regler, akt, LV_ANIM_OFF);
@@ -287,26 +291,33 @@ static void dialog_oeffnen(int id)
     lv_obj_add_event_cb(regler, regler_event, LV_EVENT_RELEASED, (void *)(intptr_t)id);
 
     lv_obj_t *ok = lv_button_create(p);
-    lv_obj_set_size(ok, 240, 90);
-    lv_obj_set_style_radius(ok, 24, 0);
+    lv_obj_set_size(ok, lv_pct(100), 140);
+    lv_obj_set_style_radius(ok, 28, 0);
+    lv_obj_set_style_shadow_width(ok, 0, 0);
     lv_obj_set_style_bg_color(ok, lv_color_hex(k->farbe_an), 0);
     lv_obj_add_event_cb(ok, dialog_ok_event, LV_EVENT_CLICKED, NULL);
     lv_obj_t *ok_lbl = lv_label_create(ok);
     lv_label_set_text(ok_lbl, "OK");
-    lv_obj_set_style_text_font(ok_lbl, schrift_text(28), 0);
+    lv_obj_set_style_text_font(ok_lbl, schrift_text(48), 0);
     lv_obj_set_style_text_color(ok_lbl, text_farbe_fuer(k->farbe_an), 0);
     lv_obj_center(ok_lbl);
 }
 
-/* Dimmer: Einzelklick oeffnet den Regler erst, wenn kein zweiter Klick folgt */
-#define DOPPELKLICK_MS 400
+/* Dimmer: Einzelklick oeffnet den Regler erst, wenn kein zweiter Klick folgt.
+ * Eigene Erkennung statt LV_EVENT_DOUBLE_CLICKED: LVGL verlangt, dass beide
+ * Tipper hoechstens 10 px auseinander liegen - mit dem Finger kaum zu treffen. */
+#define DOPPELKLICK_MS 450
 static lv_timer_t *s_klick_timer;
+static int         s_klick_id = -1;
+static uint32_t    s_klick_zeit;
 
 static void dimmer_einzelklick(lv_timer_t *t)
 {
     int id = (int)(intptr_t)lv_timer_get_user_data(t);
     s_klick_timer = NULL;
+    s_klick_id = -1;
     if (s_k[id].obj) {
+        ESP_LOGI(TAG, "Dimmer %d: Regler", id);
         dialog_oeffnen(id);
     }
 }
@@ -318,6 +329,7 @@ static void dimmer_umschalten(int id)
     wert_t *w = &s_wert[id];
     bool an = w->gueltig && w->v > k->min;
     float ziel = an ? k->min : k->max;
+    ESP_LOGI(TAG, "Dimmer %d: Doppelklick -> %g", id, (double)ziel);
     char s[16];
     snprintf(s, sizeof(s), "%g", (double)ziel);
     mqtt_aktion(id, s);
@@ -331,17 +343,23 @@ static void dimmer_umschalten(int id)
 static void dimmer_event(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
+    uint32_t jetzt = lv_tick_get();
+    bool doppelt = s_klick_timer && s_klick_id == id && lv_tick_diff(jetzt, s_klick_zeit) <= DOPPELKLICK_MS;
+
     if (s_klick_timer) {
         lv_timer_delete(s_klick_timer);
         s_klick_timer = NULL;
     }
-    if (lv_event_get_code(e) == LV_EVENT_DOUBLE_CLICKED) {
+    if (doppelt) {
+        s_klick_id = -1;
         dimmer_umschalten(id);
-    } else {
-        s_klick_timer = lv_timer_create(dimmer_einzelklick, DOPPELKLICK_MS, (void *)(intptr_t)id);
-        lv_timer_set_repeat_count(s_klick_timer, 1);
-        lv_timer_set_auto_delete(s_klick_timer, true);
+        return;
     }
+    s_klick_id = id;
+    s_klick_zeit = jetzt;
+    s_klick_timer = lv_timer_create(dimmer_einzelklick, DOPPELKLICK_MS, (void *)(intptr_t)id);
+    lv_timer_set_repeat_count(s_klick_timer, 1);
+    lv_timer_set_auto_delete(s_klick_timer, true);
 }
 
 static void kachel_event(lv_event_t *e)
@@ -401,8 +419,7 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     /* von oben nach unten: Beschriftung, Symbol, Zustand */
     lv_obj_set_flex_align(o, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (k->typ == KT_DIMMER) {
-        lv_obj_add_event_cb(o, dimmer_event, LV_EVENT_SINGLE_CLICKED, (void *)(intptr_t)id);
-        lv_obj_add_event_cb(o, dimmer_event, LV_EVENT_DOUBLE_CLICKED, (void *)(intptr_t)id);
+        lv_obj_add_event_cb(o, dimmer_event, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)id);
     } else if (k->typ != KT_ANZEIGE) {
         lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
     }
@@ -596,6 +613,7 @@ void ui_konfig_uebernehmen(const char *json)
         lv_timer_delete(s_klick_timer);
         s_klick_timer = NULL;
     }
+    s_klick_id = -1;
     lv_obj_t *scr = s_haupt;   /* nicht lv_screen_active(): evtl. ist die Einrichtung offen */
     lv_obj_clean(scr);
     s_warte_lbl = NULL;
