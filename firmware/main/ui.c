@@ -252,34 +252,36 @@ static void dialog_oeffnen(int id)
     lv_obj_set_style_bg_opa(s_dialog, LV_OPA_70, 0);
     lv_obj_add_flag(s_dialog, LV_OBJ_FLAG_CLICKABLE);
 
+    /* feste Positionen (Hoehe 1040): Titel, Wert, Regler, Abstand, OK */
     lv_obj_t *p = lv_obj_create(s_dialog);
-    lv_obj_set_size(p, 600, 1120);
+    lv_obj_set_size(p, 600, 1040);
     lv_obj_center(p);
     lv_obj_set_style_bg_color(p, lv_color_hex(FARBE_KACHEL), 0);
     lv_obj_set_style_border_width(p, 0, 0);
     lv_obj_set_style_radius(p, 36, 0);
-    lv_obj_set_style_pad_all(p, 36, 0);
-    lv_obj_set_style_pad_row(p, 16, 0);
-    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(p, 0, 0);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
 
     char t[48];
     text_anpassen(t, sizeof(t), k->text);
     lv_obj_t *titel = lv_label_create(p);
     lv_label_set_text(titel, t);
-    lv_obj_set_style_text_font(titel, schrift_text(28), 0);
+    lv_label_set_long_mode(titel, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(titel, 540);
+    lv_obj_set_style_text_align(titel, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(titel, schrift_text(32), 0);
     lv_obj_set_style_text_color(titel, lv_color_hex(FARBE_TEXT_HELL), 0);
+    lv_obj_align(titel, LV_ALIGN_TOP_MID, 0, 32);
 
     lv_obj_t *wert = lv_label_create(p);
     lv_obj_set_style_text_font(wert, schrift_text(48), 0);
     lv_obj_set_style_text_color(wert, lv_color_hex(FARBE_TEXT_HELL), 0);
+    lv_obj_align(wert, LV_ALIGN_TOP_MID, 0, 86);
 
-    /* Regler fuellt den Platz zwischen Wert und OK; Rand oben/unten fuer den Knopf des Reglers */
+    /* Regler 190..750; der runde Griff ragt etwas ueber die Enden hinaus */
     lv_obj_t *regler = lv_slider_create(p);
-    lv_obj_set_width(regler, 130);
-    lv_obj_set_flex_grow(regler, 1);
-    lv_obj_set_style_margin_ver(regler, 48, 0);
+    lv_obj_set_size(regler, 130, 560);
+    lv_obj_align(regler, LV_ALIGN_TOP_MID, 0, 190);
     lv_slider_set_range(regler, (int32_t)k->min, (int32_t)k->max);
     int32_t akt = s_wert[id].gueltig ? (int32_t)s_wert[id].v : (int32_t)k->min;
     lv_slider_set_value(regler, akt, LV_ANIM_OFF);
@@ -290,8 +292,10 @@ static void dialog_oeffnen(int id)
     lv_obj_add_event_cb(regler, regler_event, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
     lv_obj_add_event_cb(regler, regler_event, LV_EVENT_RELEASED, (void *)(intptr_t)id);
 
+    /* OK 860..1000, also gut 100 px unter dem Regler */
     lv_obj_t *ok = lv_button_create(p);
-    lv_obj_set_size(ok, lv_pct(100), 140);
+    lv_obj_set_size(ok, 528, 140);
+    lv_obj_align(ok, LV_ALIGN_BOTTOM_MID, 0, -40);
     lv_obj_set_style_radius(ok, 28, 0);
     lv_obj_set_style_shadow_width(ok, 0, 0);
     lv_obj_set_style_bg_color(ok, lv_color_hex(k->farbe_an), 0);
