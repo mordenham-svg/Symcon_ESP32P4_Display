@@ -64,7 +64,7 @@ Daraus ergeben sich zwei Varianten, die sich kombinieren lassen:
 | Variable/Symbol/Farbe | Symcon-eigene Auswahlfelder (`SelectVariable`, `SelectIcon`, `SelectColor`) | eigene Suche über den Objektbaum |
 | Aufwand | kleiner | größer |
 
-**Vorschlag:** Mit **A** beginnen – damit ist alles in der Konsole konfigurierbar und sieht aus wie Symcon. **B** als zweite Stufe für bequemes Drag-and-drop ergänzen; beide schreiben in dieselben Eigenschaften, man kann also jederzeit wechseln.
+**Entscheidung (7.12.): gleich Variante B.** Der Drag-and-drop-Editor wird vom Modul ausgeliefert und aus dem Formular der Instanz geöffnet. Das Konsolen-Formular behält nur das Nötigste: Topic, Anzeige-Einstellungen, Knopf „Editor öffnen“ und die heutige Kacheltabelle als Rückfallebene. Variante A (Vorschaubild, Popups) entfällt.
 
 **Zugriff:** nur im Heimnetz. Variante A läuft ohnehin in der Konsole (mit deren Anmeldung). Für Variante B prüft der WebHook die Absenderadresse (nur private Netze) und zusätzlich ein Passwort, weil WebHooks in Symcon nicht automatisch geschützt sind.
 
@@ -207,16 +207,15 @@ Schätzung in Personentagen für erfahrene Entwicklung inkl. Test am echten Disp
 |---|---|---|
 | Grundlage Firmware | größenabhängige Kacheln, Detailkarten, Kopfzeile mit Wetter, Seitenpunkte und Wischen, helles/dunkles Design | 10–15 |
 | Bibliothek in Symcon | Variablen einlesen, Art ableiten, Räume, Suche/Filter | 4–6 |
-| Editor Variante A | dynamisches Konsolen-Formular, Popups je Kacheltyp, Vorschaubild je Seite | 8–12 |
-| Editor Variante B (optional) | Seiten nebeneinander, Drag-and-drop, Größe per Griff, Bibliothek, Rückgängig, displaygetreue Vorschau im Konsolen-Stil | 15–22 |
+| Editor (Variante B) | Seiten nebeneinander, Drag-and-drop, Größe per Griff, Bibliothek, Rückgängig, displaygetreue Vorschau im Konsolen-Stil | 15–22 |
 | Einfache Kacheln | Schalter, Taster/Szene, Status, Wert, Auswahl, Zahl, Seite, Uhr | 8–12 |
 | Mittlere Kacheln | Licht, Rollo, Heizung | 7–10 |
 | Wetter | Modul mit Google Weather API, Kachel in allen Größen, Karte | 6–9 |
 | Energiefluss | Zuordnung im Editor, Kachel mit laufenden Punkten, Drosselung | 4–6 |
 | Verlaufsgrafik | Archivdaten, Kachel und Karte | 3–5 |
 | Verwaltung | Konfigurator, Vorlagen/Duplizieren, gemeinsame Topics, Firmware-Update für viele Displays | 5–8 |
-| **Summe Kern mit A** | | **≈ 55–85** |
-| **mit A und B** | | **≈ 70–105** |
+| Konsolen-Formular | Topic, Anzeige, „Editor öffnen“, Kacheltabelle als Rückfall | 1–2 |
+| **Summe Kern** | | **≈ 65–100** |
 
 Nicht im Kern: Medien (6–10), Kalender (4–6), Kamera live (8–15), Nachtmodus/Bildschirmschoner (3–5). Bewusst weggelassen: mehrere Boards, mehrere Sprachen, Plugins, Sprachsteuerung, Anrufe.
 
@@ -225,11 +224,10 @@ Nicht im Kern: Medien (6–10), Kalender (4–6), Kamera live (8–15), Nachtmod
 | Etappe | Inhalt | Ergebnis |
 |---|---|---|
 | 1 | Grundlage Firmware (größenabhängige Kacheln, Karten, Design) + Typ-Fallback auf `anzeige` | heutige Kacheln sehen aus wie in der Vorlage |
-| 2 | Editor Variante A im Konsolen-Formular + Konfigurator für mehrere Displays | alles in der Konsole konfigurierbar |
+| 2 | Drag-and-drop-Editor (Variante B) mit Bibliothek, geöffnet aus der Konsole, + Konfigurator für mehrere Displays | Pflege wie bei Tessera |
 | 3 | Wetter (Google) und Energiefluss | die beiden Kacheln aus den Bildern |
 | 4 | Licht, Rollo, Heizung, Status, Wert, Auswahl, Uhr, Seite | Kachelsatz für alle Räume |
 | 5 | Verlauf, Vorlagen, Update aus Symcon für alle Displays | Komfort |
-| 6 | Editor Variante B (Drag-and-drop) | wie Tessera |
 
 Jede Etappe ist für sich nutzbar und wird am echten Display und in Symcon getestet, bevor die nächste beginnt.
 
@@ -241,8 +239,8 @@ Entschieden:
 - **Alles im Symcon-Modul**, konfiguriert über die **Symcon-Konsole**, im **Stil der Konsole** (4.1).
 - **Anzahl Displays:** keine feste Grenze, ausgelegt auf bis ca. 50 (5.2).
 - **Zugriff nur im Heimnetz.**
+- **Editor:** gleich Variante B (Drag-and-drop), im Stil der Konsole (4.1).
 
 Offen:
-1. **Editor-Variante:** A (im Konsolen-Formular, ohne Drag-and-drop) zuerst und B später – oder gleich B?
-2. **Welche Kacheltypen** sind nach Wetter und Energie am wichtigsten?
-3. **Design der Displays:** hell wie die Vorlage, dunkel wie heute, oder umschaltbar (Nachtmodus)?
+1. **Welche Kacheltypen** sind nach Wetter und Energie am wichtigsten?
+2. **Design der Displays:** hell wie die Vorlage, dunkel wie heute, oder umschaltbar (Nachtmodus)?
