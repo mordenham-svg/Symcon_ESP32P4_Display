@@ -555,6 +555,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def bearbeiten(self, methode):
         teile = urlsplit(self.path)
+        if methode == "GET" and teile.path in ("", "/", "/index.html"):
+            # Startadresse: direkt zum Editor weiterleiten
+            self.send_response(302)
+            self.send_header("Location", HOOK)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if teile.path.rstrip("/") != HOOK:
             return self.senden(404, "Nicht gefunden", "text/plain; charset=utf-8")
         if not self.zugriff_ok():

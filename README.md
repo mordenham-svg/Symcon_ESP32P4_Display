@@ -136,7 +136,7 @@ Statt Seiten und Kacheln in Listen einzutragen, lässt sich das Display grafisch
 
 Der Editor läuft als WebHook `/hook/p4display_<InstanzID>` auf dem Symcon-Port 3777 und ist **nur aus dem Heimnetz** (private IP-Adressen) erreichbar. Technische Details: [docs/editor-schnittstelle.md](docs/editor-schnittstelle.md).
 
-Zum Ausprobieren ohne Symcon: `python firmware/werkzeuge/editor_testserver.py`, dann http://localhost:8765/hook/p4display_12345 öffnen (Beispieldaten, Speichern wird nur geprüft).
+Zum Ausprobieren ohne Symcon: `python firmware/werkzeuge/editor_testserver.py`, dann http://localhost:8765 öffnen (Beispieldaten, Speichern wird nur geprüft).
 
 ### MQTT-Topics
 
