@@ -13,8 +13,8 @@ Wanddisplay als Ersatz für einen Doppelschalter (zwei Unterputzdosen senkrecht,
 
 | Teil | Anzahl | Beschreibung |
 |---|---|---|
-| `grundplatte.stl` | 1 | Wird auf beide Dosen geschraubt: je Dose 4 Langlöcher (±3 mm) mit Senkung, Kabeldurchbrüche, oben 2 Haken, unten 2 Laschen mit Schraubloch |
-| `gehaeuse.stl` | 1 | Frontgehäuse, Display vorne bündig, Radar oben; innen 4 Laschen (14 mm breit, Loch Ø7,5 mm) zum Anschrauben der Display-Platine, oben 2 Riegel zum Einhaken, unten 2 Schraublöcher. Keine Lüftungs- oder USB-Öffnungen. |
+| `grundplatte.stl` | 1 | Wird auf beide Dosen geschraubt: je Dose 4 Langlöcher (±3 mm) mit Senkung, Kabeldurchbrüche, oben 2 Haken, unten 1 Lasche in der Mitte mit Schraubloch |
+| `gehaeuse.stl` | 1 | Frontgehäuse, Display vorne bündig, Radar oben; innen 4 Laschen (14 mm breit, Loch Ø7,5 mm) zum Anschrauben der Display-Platine, oben 2 Riegel zum Einhaken, unten 1 Schraubloch in der Mitte. Keine Lüftungs- oder USB-Öffnungen. |
 
 Druck: PETG oder ASA. Gehäuse mit der Front nach unten, Grundplatte flach (die Hakenspitzen ragen 2,5 mm frei über – ggf. Stützstruktur).
 
@@ -23,10 +23,10 @@ Druck: PETG oder ASA. Gehäuse mit der Front nach unten, Grundplatte flach (die 
 ### Montage
 
 1. Grundplatte mit den Gerätschrauben (3,2 mm, Senkkopf) auf beide Dosen schrauben, Pfeil nach oben, mit der Wasserwaage ausrichten. Je Dose reichen 2 Schrauben (links/rechts **oder** oben/unten).
-2. Display-Platine von hinten an die 4 Laschen im Gehäuse schrauben: die Eckschrauben der Platine durch etwas längere ersetzen (M2,5, ca. 2,5 mm länger), die durch Lasche und Platine in die Abstandsbolzen greifen. Die Löcher in den Laschen haben 7,5 mm: unter den Schraubenkopf gehört eine große Unterlegscheibe (z. B. DIN 9021 für M4, Ø12 mm, Innenloch 4,3 mm). Lochgröße und Laschenbreite: `dl_loch`, `dl_b`.
+2. Display-Platine von hinten an die 4 Laschen im Gehäuse schrauben: die Eckschrauben der Platine durch etwas längere ersetzen (M2,5, ca. 2,5 mm länger), die durch Lasche und Platine in die Abstandsbolzen greifen. Die Löcher in den Laschen haben 7,5 mm: unter den Schraubenkopf gehört eine große Unterlegscheibe (z. B. DIN 9021 für M4, Ø12 mm, Innenloch 4,3 mm). Lochgröße, Laschenbreite und Verschiebung nach oben (0,5 mm): `dl_loch`, `dl_b`, `dl_versatz`.
 3. Radar einsetzen, Kabel anschließen.
 4. Gehäuse oben leicht schräg ansetzen, nach unten in die Haken der Grundplatte einhängen und unten an die Wand klappen.
-5. Von unten mit 2 Blechschrauben 2,2 × 6,5 mm (Senkkopf) an den Laschen der Grundplatte festschrauben.
+5. Von unten mit 1 Blechschraube 2,9 × 6,5 mm (Senkkopf, DIN 7982) in der Mitte an der Lasche der Grundplatte festschrauben (5 mm über der Wand).
 
 ### Vor dem Druck nachmessen
 
@@ -36,7 +36,7 @@ Druck: PETG oder ASA. Gehäuse mit der Front nach unten, Grundplatte flach (die 
 - Lage und Gewinde der 4 Platinenlöcher (`dl_rand_kurz`, `dl_rand_lang`, `dl_schraube`; aus der Waveshare-Zeichnung abgelesen)
 - Die 40-polige Stiftleiste muss gekürzt werden (Kabel direkt anlöten) oder `display_bautiefe` erhöhen.
 
-Mit `teil = "schnitt"` und `schnitt_x` (15 = Haken, 5.2 = Lasche unten, 11.5 = Display-Lasche) lassen sich die Details im Querschnitt prüfen.
+Mit `teil = "schnitt"` und `schnitt_x` (15 = Haken, 40 = Lasche unten, 11.5 = Display-Lasche) lassen sich die Details im Querschnitt prüfen.
 
 ## Firmware
 

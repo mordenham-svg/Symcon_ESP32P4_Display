@@ -71,13 +71,14 @@ riegel_h  = 3.5;    // Riegel im Gehäuse (in y)
 riegel_spiel = 0.3;
 
 /* [Laschen unten (Gehäuse festschrauben)] */
-lasche_x  = [5.2, 74.8]; // links/rechts neben der Display-Platine
-lasche_b  = 4.4;
-lasche_l  = 5.6;    // Tiefe in y
-lasche_z  = 5.0;    // Höhe über der Wand
-lasche_loch = 1.8;  // Kernloch für Blechschraube 2,2 mm
-gehaeuse_loch = 2.6;
-gehaeuse_senk = 4.6;
+lasche_x  = [B/2];  // eine Lasche in der Mitte
+lasche_b  = 10;
+lasche_l  = 4;      // Tiefe in y (davor liegt das untere Langloch der Dose)
+lasche_z  = 8;      // Höhe über der Wand (darüber liegt die Display-Platine)
+lasche_loch_z = 5;  // Höhe der Schraube über der Wand
+lasche_loch = 2.3;  // Kernloch für Blechschraube 2,9 mm
+gehaeuse_loch = 3.2;
+gehaeuse_senk = 6.0;
 
 /* [Display-Befestigung] */
 dl_rand_kurz = 3.25;  // Lochmitte ab kurzer Platinenkante (Zeichnung)
@@ -88,6 +89,7 @@ dl_d      = 2.5;      // Stärke der Laschen
 dl_auge   = 0.8;      // Auflagering um das Loch (Abstand zu SMD-Bauteilen)
 dl_auge_d = dl_loch + 3; // Außendurchmesser des Auflagerings
 dl_b      = 14;       // Laschenbreite (in y)
+dl_versatz = 0.5;     // alle 4 Laschen in y nach oben verschoben
 dl_innen  = 6.5;      // Lasche reicht so weit über die Lochmitte nach innen (in x)
 
 $fn = 48;
@@ -105,13 +107,15 @@ py0   = wand + 0.1;                // Grundplatte unten (Laschen liegen an der B
 py1   = H - wand - riegel_h - riegel_spiel;  // Grundplatte oben = Oberkante Hakensteg
 pcb_z = T - pcb_tiefe;             // Rückseite der Display-Platine
 dl_x  = [B/2 - pcb_b/2 + dl_rand_lang, B/2 + pcb_b/2 - dl_rand_lang];
-dl_y  = [gy + dl_rand_kurz, gy + pcb_h - dl_rand_kurz];
+dl_y  = [gy + dl_rand_kurz, gy + pcb_h - dl_rand_kurz] + [1, 1] * dl_versatz;
 riegel_z0 = platte_d + 0.4;
 riegel_z1 = haken_hoehe - haken_spitze - 0.4;
 
 echo(str("Gehäusetiefe ab Wand: ", T, " mm"));
 echo(str("Display-Laschen z: ", pcb_z - dl_auge - dl_d, " .. ", pcb_z, " mm"));
-assert(pcb_z - dl_auge - dl_d > lasche_z + 0.3, "Display-Laschen stoßen an die Laschen der Grundplatte");
+assert(lasche_z < pcb_z - 0.5, "Lasche der Grundplatte stößt an die Display-Platine");
+assert(abs(lasche_x[0] - dl_x[0]) > lasche_b/2 + dl_innen + 0.5, "Lasche der Grundplatte stößt an die Display-Laschen");
+assert(py0 + lasche_l < dose_y[0] - schrauben_abstand/2 - senk_d/2, "Lasche der Grundplatte liegt über dem unteren Langloch");
 
 // ---------------- Hilfsmodule ----------------
 module rr(b, h, r) { offset(r) offset(-r) square([b, h]); }
@@ -150,7 +154,7 @@ module grundplatte() {
         }
         // Kernlöcher in den Laschen (Schraube kommt von unten)
         for (lx = lasche_x)
-            translate([lx, py0 - 1, lasche_z / 2]) rotate([-90, 0, 0]) cylinder(d = lasche_loch, h = lasche_l);
+            translate([lx, py0 - 1, lasche_loch_z]) rotate([-90, 0, 0]) cylinder(d = lasche_loch, h = lasche_l + 2);
         // Markierung "oben"
         translate([B/2, py1 - 6, platte_d - 0.6]) linear_extrude(1) polygon([[-3, -2], [3, -2], [0, 2]]);
     }
@@ -223,7 +227,7 @@ module gehaeuse() {
             linear_extrude(T - radar_fenster + 1)
                 rr_c(radar_b + 2*radar_spiel, radar_h + 2*radar_spiel, 0.5);
         // Schraublöcher unten (mit Senkung außen)
-        for (lx = lasche_x) translate([lx, 0, lasche_z / 2]) rotate([-90, 0, 0]) {
+        for (lx = lasche_x) translate([lx, 0, lasche_loch_z]) rotate([-90, 0, 0]) {
             translate([0, 0, -1]) cylinder(d = gehaeuse_loch, h = wand + 2);
             translate([0, 0, -eps]) cylinder(d1 = gehaeuse_senk, d2 = gehaeuse_loch, h = (gehaeuse_senk - gehaeuse_loch) / 2);
         }
@@ -262,7 +266,7 @@ module wand_dummy() {
 }
 
 // ---------------- Ausgabe ----------------
-schnitt_x = 15;  // [5.2 = Lasche unten, 15 = Haken oben, 11.5 = Display-Lasche]
+schnitt_x = 15;  // [40 = Lasche unten, 15 = Haken oben, 11.5 = Display-Lasche]
 
 module alles() {
     wand_dummy();
