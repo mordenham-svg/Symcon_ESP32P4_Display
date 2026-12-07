@@ -10,6 +10,10 @@ declare(strict_types=1);
  * Topics (Basis = Eigenschaft "Topic"):
  *   <basis>/config        Symcon -> Display  Konfiguration als JSON (retained)
  *   <basis>/wert/<id>     Symcon -> Display  {"t":"21,5 °C","v":21.5,"an":true} (retained)
+ *                                            zusaetzlich "f" (Farbe) / "s" (Symbol) aus Zustandsregeln
+ *   <basis>/trend/<id>    Symcon -> Display  {"v":1,"h":24,"p":[48 Werte 0-1000],"min":"..","max":".."} (nicht retained)
+ *   <basis>/energie/<id>  Symcon -> Display  Energie-/Balken-Pakete (docs/energie-kacheln.md 2.2)
+ *   <basis>/kalender/<id> Symcon -> Display  {"v":1,"ts":..,"t":[{"s","e","g","ti","o","f"}]} (retained)
  *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","zeit":1733500000} Kopfzeile (retained)
  *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl
  *   <basis>/hallo         Display -> Symcon  Display ist (neu) verbunden -> alles senden
@@ -52,7 +56,24 @@ class ESP32P4Display extends IPSModule
     private const RASTER_MAX = 8;
     private const MAX_TEXT = 47;
     private const MAX_SYMBOL = 63;
-    private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige'];
+    private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'kalender'];
+
+    /** Archive Control (Kerninstanz) und Modul "Kalender" (Ordner Kalender/) */
+    private const ARCHIV_MODUL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
+    private const KALENDER_MODUL = '{7E3A1D52-4C8B-4F0A-9B61-2D5E8C7A3F14}';
+
+    /** Optionen (docs/schnittstelle-kacheln-2.md Abschnitt 2) */
+    private const MAX_ZUSTAENDE = 8;
+    private const ZUSTAND_OPS = ['=', '!=', '<', '<=', '>', '>=', '*'];
+    private const TREND_STUNDEN = [0, 1, 6, 24, 168];
+    private const TREND_PUNKTE = 48;
+    private const MAX_QUELLEN = 16;
+    private const ENERGIE_ROLLEN = ['pv', 'netz', 'netz_bezug', 'netz_einsp', 'akku', 'akku_laden', 'akku_entladen',
+        'akku_soc', 'haus', 'gas', 'wasser', 'quelle1', 'quelle2', 'quelle3', 'quelle4'];
+    private const ENERGIE_ARTEN = ['leistung', 'zaehler', 'wert'];
+    /** Rollen der gestapelten Balken: Rolle der Quelle => Feld im Paket */
+    private const BALKEN_STROM = ['netz_bezug' => 'bezug', 'pv' => 'pv', 'akku_entladen' => 'entl',
+        'netz_einsp' => 'einsp', 'akku_laden' => 'laden'];
 
     public function Create()
     {
@@ -81,6 +102,11 @@ class ESP32P4Display extends IPSModule
 
         $this->RegisterVariableBoolean('Online', 'Online', '', 1);
         $this->RegisterVariableBoolean('Anwesenheit', 'Anwesenheit', '~Presence', 2);
+
+        // Timer (Intervall wird in ApplyChanges gesetzt); Ausfuehrung ueber RequestAction
+        $this->RegisterTimer('Takt5', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerTakt5\', 0);');
+        $this->RegisterTimer('EnergieTakt', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerEnergie\', 0);');
+        $this->RegisterTimer('Mitternacht', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerMitternacht\', 0);');
     }
 
     public function ApplyChanges()
@@ -91,13 +117,33 @@ class ESP32P4Display extends IPSModule
         $teile = array_map(fn ($t) => preg_quote($t), explode('/', $this->ReadPropertyString('Topic')));
         $this->SetReceiveDataFilter('.*"Topic":"' . implode('(\\\\\/|\/)', $teile) . '.*');
 
-        // Variablen beobachten, damit Änderungen sofort ans Display gehen
-        foreach (json_decode($this->ReadAttributeString('Beobachtet'), true) as $vid) {
-            $this->UnregisterMessage($vid, VM_UPDATE);
+        // alle alten Registrierungen loesen (auch solche aus frueheren Versionen)
+        foreach ($this->GetMessageList() as $sender => $nachrichten) {
+            foreach ((array) $nachrichten as $nachricht) {
+                $this->UnregisterMessage((int) $sender, (int) $nachricht);
+            }
         }
+        $alt = json_decode($this->ReadAttributeString('Beobachtet'), true);
+        foreach (is_array($alt) ? $alt : [] as $vid) {
+            $this->UnregisterMessage((int) $vid, VM_UPDATE);
+        }
+
+        // Variablen beobachten, damit Änderungen sofort ans Display gehen:
+        // Kachel-Variablen, Kopfzeile, Energie-Quellen, "LetzteAktualisierung" der Kalender-Instanzen
         $beobachtet = [];
-        $vids = array_map(fn ($k) => (int) $k['Variable'], $this->kacheln());
-        $vids[] = $this->ReadPropertyInteger('KopfTemperatur');
+        $vids = [$this->ReadPropertyInteger('KopfTemperatur')];
+        foreach ($this->kacheln() as $k) {
+            $vids[] = (int) ($k['Variable'] ?? 0);
+            $typ = (string) ($k['Typ'] ?? '');
+            $o = $this->optionen($k);
+            if ($typ === 'energie' || $typ === 'balken') {
+                foreach ($this->quellen($o) as $q) {
+                    $vids[] = $q['vid'];
+                }
+            } elseif ($typ === 'kalender') {
+                $vids[] = $this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0));
+            }
+        }
         foreach ($vids as $vid) {
             if ($vid > 0 && IPS_VariableExists($vid) && !in_array($vid, $beobachtet, true)) {
                 $this->RegisterMessage($vid, VM_UPDATE);
@@ -105,6 +151,13 @@ class ESP32P4Display extends IPSModule
             }
         }
         $this->WriteAttributeString('Beobachtet', json_encode($beobachtet));
+
+        // Timer und Zwischenspeicher
+        $this->SetBuffer('EnergieOffen', '[]');
+        foreach (array_keys($this->kacheln()) as $id) {
+            $this->SetBuffer('Modus_' . $id, '');
+        }
+        $this->timerSetzen();
 
         $this->SetSummary($this->ReadPropertyString('Topic'));
 
@@ -145,12 +198,37 @@ class ESP32P4Display extends IPSModule
         if ($Message !== VM_UPDATE) {
             return;
         }
+        $SenderID = (int) $SenderID;
         if ($SenderID === $this->ReadPropertyInteger('KopfTemperatur')) {
             $this->kopfSenden();
         }
+        $energieOffen = [];
         foreach ($this->kacheln() as $id => $k) {
-            if ((int) $k['Variable'] === $SenderID) {
+            if ((int) ($k['Variable'] ?? 0) === $SenderID) {
                 $this->wertSenden($id, $k);
+            }
+            $typ = (string) ($k['Typ'] ?? '');
+            if ($typ === 'energie') {
+                foreach ($this->quellen($this->optionen($k)) as $q) {
+                    if ($q['vid'] === $SenderID) {
+                        $energieOffen[] = $id;
+                        break;
+                    }
+                }
+            } elseif ($typ === 'kalender') {
+                $o = $this->optionen($k);
+                if ($this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0)) === $SenderID) {
+                    $this->kalenderSenden($id, $k);
+                }
+            }
+        }
+        if (count($energieOffen) > 0) {
+            // nur vormerken; der 1-s-Takt sendet (Drosselung, docs/energie-kacheln.md 2.3)
+            $offen = json_decode($this->GetBuffer('EnergieOffen'), true);
+            $offen = array_values(array_unique(array_merge(is_array($offen) ? $offen : [], $energieOffen)));
+            $this->SetBuffer('EnergieOffen', (string) json_encode($offen));
+            if ($this->GetTimerInterval('EnergieTakt') === 0) {
+                $this->SetTimerInterval('EnergieTakt', 1000);
             }
         }
     }
@@ -198,7 +276,7 @@ class ESP32P4Display extends IPSModule
 
         $kacheln = [];
         foreach ($this->kacheln() as $id => $k) {
-            $kacheln[] = [
+            $eintrag = [
                 'id'       => $id,
                 's'        => (int) $k['Seite'] - 1,
                 'x'        => (int) $k['Spalte'] - 1,
@@ -214,6 +292,7 @@ class ESP32P4Display extends IPSModule
                 'min'      => (float) $k['Min'],
                 'max'      => (float) $k['Max'],
             ];
+            $kacheln[] = $this->konfigZusatz($eintrag, $k);
         }
 
         $konfig = [
@@ -234,6 +313,7 @@ class ESP32P4Display extends IPSModule
         $this->kopfSenden();
         foreach ($this->kacheln() as $id => $k) {
             $this->wertSenden($id, $k);
+            $this->zusatzSenden($id, $k, true);
         }
     }
 
@@ -276,6 +356,15 @@ class ESP32P4Display extends IPSModule
             case 'DisplaytypGewaehlt':
                 $typ = is_scalar($Value) ? (string) $Value : '';
                 $this->UpdateFormField('Ausrichtung', 'visible', isset(self::DISPLAY_TYPEN[$typ]) ? !$this->istQuadratisch($typ) : true);
+                break;
+            case 'TimerTakt5':
+                $this->takt5();
+                break;
+            case 'TimerEnergie':
+                $this->energieTakt();
+                break;
+            case 'TimerMitternacht':
+                $this->mitternacht();
                 break;
             default:
                 throw new Exception('Unbekannte Aktion: ' . $Ident);
@@ -449,12 +538,30 @@ class ESP32P4Display extends IPSModule
             return;
         }
         $wert = GetValue($vid);
+        $text = $this->formatiert($vid);
         $daten = [
-            't'  => GetValueFormatted($vid),
+            't'  => $text,
             'v'  => is_numeric($wert) || is_bool($wert) ? (float) $wert : 0,
             'an' => $this->istAn($wert, (float) $k['Min']),
         ];
-        $this->veroeffentlichen('wert/' . $id, json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        // Zustandsregeln (erste passende gilt): Text ({wert}), Farbe "f", Symbol "s"
+        $o = $this->optionen($k);
+        $regel = $this->zustandFinden(is_array($o['zustaende'] ?? null) ? $o['zustaende'] : [], $wert);
+        if ($regel !== null) {
+            $rText = (string) ($regel['text'] ?? '');
+            if ($rText !== '') {
+                $daten['t'] = str_replace('{wert}', $text, $rText);
+            }
+            $rFarbe = (int) ($regel['farbe'] ?? -1);
+            if ($rFarbe >= 0) {
+                $daten['f'] = $rFarbe & 0xFFFFFF;
+            }
+            $rSymbol = (string) ($regel['symbol'] ?? '');
+            if ($rSymbol !== '') {
+                $daten['s'] = $rSymbol;
+            }
+        }
+        $this->veroeffentlichen('wert/' . $id, (string) json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     /** Gilt ein Wert als "an"? Bool -> Wert, Zahl -> groesser als min, Text -> nicht leer. */
@@ -515,6 +622,27 @@ class ESP32P4Display extends IPSModule
                     $this->schalten($vid, (float) $payload);
                 }
                 break;
+
+            case 'frei':
+                // Tippen startet nur das Skript (config-Feld "tap")
+                if ($skript > 0 && IPS_ScriptExists($skript)) {
+                    IPS_RunScriptEx($skript, [
+                        'SENDER'   => 'Wanddisplay',
+                        'INSTANCE' => $this->InstanceID,
+                        'KACHEL'   => $id,
+                    ]);
+                }
+                break;
+
+            case 'energie':
+                // Tippen wechselt den Modus leistung <-> tag (nur mit "umschalten")
+                $e = $this->optionen($k)['energie'] ?? [];
+                if (is_array($e) && !empty($e['umschalten'])) {
+                    $neu = $this->energieModus($id, $k) === 'tag' ? 'leistung' : 'tag';
+                    $this->SetBuffer('Modus_' . $id, $neu);
+                    $this->energieSenden($id, $k, true);
+                }
+                break;
         }
     }
 
@@ -547,7 +675,7 @@ class ESP32P4Display extends IPSModule
         return $farbe < 0 ? '' : sprintf('#%06X', $farbe & 0xFFFFFF);
     }
 
-    private function veroeffentlichen(string $unterthema, string $payload): void
+    private function veroeffentlichen(string $unterthema, string $payload, bool $retain = true): void
     {
         if (!$this->HasActiveParent()) {
             return;
@@ -558,7 +686,7 @@ class ESP32P4Display extends IPSModule
             'DataID'           => self::MQTT_TX,
             'PacketType'       => 3,
             'QualityOfService' => 0,
-            'Retain'           => true,
+            'Retain'           => $retain,
             'Topic'            => $topic,
             'Payload'          => $this->zumDatenfluss($payload),
         ], JSON_UNESCAPED_SLASHES));
@@ -576,6 +704,949 @@ class ESP32P4Display extends IPSModule
     private function vomDatenfluss(string $s): string
     {
         return $this->ReadPropertyBoolean('Latin1Datenfluss') ? mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8') : $s;
+    }
+
+    // ------------------------------------------------------------------
+    // Kacheln 2: Optionen, Zustaende, Trend, Energie, Kalender
+    // (docs/schnittstelle-kacheln-2.md, docs/energie-kacheln.md)
+    // ------------------------------------------------------------------
+
+    /** Spalte "Optionen" (JSON-Text) als Array; leer/ungueltig -> []. */
+    private function optionen(array $k): array
+    {
+        $roh = $k['Optionen'] ?? '';
+        if (is_array($roh)) {
+            return $roh;
+        }
+        if (!is_string($roh) || $roh === '') {
+            return [];
+        }
+        $o = json_decode($roh, true);
+        return is_array($o) ? $o : [];
+    }
+
+    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, balken, kalender. */
+    private function konfigZusatz(array $eintrag, array $k): array
+    {
+        $o = $this->optionen($k);
+        $typ = (string) ($k['Typ'] ?? '');
+
+        $z2 = is_string($o['zeile2'] ?? null) ? $o['zeile2'] : '';
+        if ($z2 !== '') {
+            $eintrag['z2'] = $z2;
+        }
+        $trend = $this->trendStunden($k);
+        if ($trend > 0) {
+            $eintrag['trend'] = $trend;
+        }
+        $skript = (int) ($k['Skript'] ?? 0);
+        if ($typ === 'frei' && $skript > 0 && IPS_ScriptExists($skript)) {
+            $eintrag['tap'] = true;
+        }
+
+        $e = is_array($o['energie'] ?? null) ? $o['energie'] : [];
+        $quellen = $this->quellen($o);
+        if ($typ === 'energie') {
+            $rollen = [];
+            foreach ($quellen as $rolle => $q) {
+                if ($q['vid'] <= 0 && $rolle !== 'haus') {
+                    continue;
+                }
+                $r = ['r' => $rolle, 'f' => $q['farbe']];
+                if ($q['name'] !== '') {
+                    $r['n'] = $q['name'];
+                }
+                $rollen[] = $r;
+            }
+            // Haus wird berechnet, wenn keine Haus-Variable zugeordnet ist
+            if (!isset($quellen['haus'])) {
+                foreach (['pv', 'netz', 'netz_bezug', 'akku'] as $rolle) {
+                    if (isset($quellen[$rolle]) && $quellen[$rolle]['vid'] > 0) {
+                        $rollen[] = ['r' => 'haus', 'f' => -1];
+                        break;
+                    }
+                }
+            }
+            $eintrag['energie'] = [
+                'modus'      => ($e['modus'] ?? '') === 'tag' ? 'tag' : 'leistung',
+                'umschalten' => !empty($e['umschalten']),
+                'rollen'     => $rollen,
+            ];
+        } elseif ($typ === 'balken') {
+            $ansicht = ($e['ansicht'] ?? '') === 'einfach' ? 'einfach' : 'strom';
+            $rollen = [];
+            foreach ($this->balkenZuordnung($quellen, $ansicht) as $z) {
+                $q = $quellen[$z['quelle']];
+                // abgeleitete Reihen (z. B. Einspeisung aus "netz") bekommen die Standardfarbe
+                $direkt = $z['quelle'] === $z['rolle'];
+                $r = ['r' => $z['rolle'], 'f' => $direkt ? $q['farbe'] : -1];
+                if ($direkt && $q['name'] !== '') {
+                    $r['n'] = $q['name'];
+                }
+                $rollen[] = $r;
+            }
+            $eintrag['balken'] = ['ansicht' => $ansicht, 'rollen' => $rollen];
+        } elseif ($typ === 'kalender') {
+            $kal = is_array($o['kalender'] ?? null) ? $o['kalender'] : [];
+            $eintrag['kalender'] = ['max' => max(1, min(20, (int) ($kal['max'] ?? 6)))];
+        }
+        return $eintrag;
+    }
+
+    /** Trend, Energie/Balken und Kalender einer Kachel senden (nach config bzw. per Timer). */
+    private function zusatzSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $this->trendSenden($id, $k, $erzwingen);
+        switch ((string) ($k['Typ'] ?? '')) {
+            case 'energie':
+                $this->energieSenden($id, $k, $erzwingen);
+                break;
+            case 'balken':
+                $this->balkenSenden($id, $k, $erzwingen);
+                break;
+            case 'kalender':
+                $this->kalenderSenden($id, $k);
+                break;
+        }
+    }
+
+    // ---- Timer -------------------------------------------------------
+
+    /** Millisekunden bis zur naechsten 5-Minuten-Grenze + 5 s (trifft damit auch die volle Stunde). */
+    private function bisTakt5(): int
+    {
+        return (300 - time() % 300 + 5) * 1000;
+    }
+
+    /** Millisekunden bis Mitternacht + 5 s. */
+    private function bisMitternacht(): int
+    {
+        $ms = ((int) strtotime('tomorrow 00:00') - time() + 5) * 1000;
+        return max(1000, $ms);
+    }
+
+    private function timerSetzen(): void
+    {
+        $takt5 = false;
+        $mitternacht = false;
+        foreach ($this->kacheln() as $k) {
+            $typ = (string) ($k['Typ'] ?? '');
+            $o = $this->optionen($k);
+            $trend = is_array($o['trend'] ?? null) ? (int) ($o['trend']['stunden'] ?? 0) : 0;
+            if (($trend > 0 && (int) ($k['Variable'] ?? 0) > 0) || $typ === 'energie' || $typ === 'balken') {
+                $takt5 = true;
+            }
+            if ($typ === 'kalender') {
+                $mitternacht = true;
+            }
+        }
+        $this->SetTimerInterval('Takt5', $takt5 ? $this->bisTakt5() : 0);
+        $this->SetTimerInterval('Mitternacht', $mitternacht ? $this->bisMitternacht() : 0);
+        $this->SetTimerInterval('EnergieTakt', 0);
+    }
+
+    /** Alle 5 min: Trends (nur geaenderte), Balken, Energie im Modus "tag". */
+    private function takt5(): void
+    {
+        $this->SetTimerInterval('Takt5', $this->bisTakt5());
+        if (!$this->HasActiveParent()) {
+            return;
+        }
+        foreach ($this->kacheln() as $id => $k) {
+            $this->trendSenden($id, $k, false);
+            $typ = (string) ($k['Typ'] ?? '');
+            if ($typ === 'balken') {
+                $this->balkenSenden($id, $k, false);
+            } elseif ($typ === 'energie' && $this->energieModus($id, $k) === 'tag') {
+                $this->energieSenden($id, $k, false);
+            }
+        }
+    }
+
+    /** 1-s-Takt (nur nach VM_UPDATE einer Energie-Quelle aktiv): vorgemerkte Energie-Kacheln senden. */
+    private function energieTakt(): void
+    {
+        $this->SetTimerInterval('EnergieTakt', 0);
+        $offen = json_decode($this->GetBuffer('EnergieOffen'), true);
+        $this->SetBuffer('EnergieOffen', '[]');
+        if (!is_array($offen) || count($offen) === 0 || !$this->HasActiveParent()) {
+            return;
+        }
+        $liste = $this->kacheln();
+        foreach ($offen as $id) {
+            $id = (int) $id;
+            if (isset($liste[$id]) && (string) ($liste[$id]['Typ'] ?? '') === 'energie') {
+                $this->energieSenden($id, $liste[$id], false);
+            }
+        }
+    }
+
+    /** Mitternacht: Kalender neu senden (Tageswechsel "Heute/Morgen"). */
+    private function mitternacht(): void
+    {
+        $this->SetTimerInterval('Mitternacht', $this->bisMitternacht());
+        foreach ($this->kacheln() as $id => $k) {
+            if ((string) ($k['Typ'] ?? '') === 'kalender') {
+                $this->kalenderSenden($id, $k);
+            }
+        }
+    }
+
+    // ---- Zustandsregeln (2.2) ------------------------------------------
+
+    /** Erste passende Regel (hoechstens MAX_ZUSTAENDE werden geprueft) oder null. */
+    private function zustandFinden(array $regeln, $wert): ?array
+    {
+        foreach (array_slice(array_values($regeln), 0, self::MAX_ZUSTAENDE) as $r) {
+            if (is_array($r) && $this->zustandPasst($r, $wert)) {
+                return $r;
+            }
+        }
+        return null;
+    }
+
+    private function zustandPasst(array $r, $wert): bool
+    {
+        $op = is_string($r['op'] ?? null) ? $r['op'] : '';
+        $soll = is_scalar($r['wert'] ?? null) ? trim((string) $r['wert']) : '';
+        if ($op === '*') {
+            return true;
+        }
+        if ($op === '=' || $op === '!=') {
+            $gleich = $this->zustandGleich($wert, $soll);
+            return $op === '=' ? $gleich : !$gleich;
+        }
+        if (!in_array($op, ['<', '<=', '>', '>='], true)) {
+            return false;
+        }
+        if (is_bool($wert)) {
+            $ist = $wert ? 1.0 : 0.0;
+        } elseif (is_numeric($wert)) {
+            $ist = (float) $wert;
+        } else {
+            return false;
+        }
+        $sollZahl = $this->zahlAusText($soll);
+        if ($sollZahl === null) {
+            return false;
+        }
+        switch ($op) {
+            case '<':
+                return $ist < $sollZahl;
+            case '<=':
+                return $ist <= $sollZahl;
+            case '>':
+                return $ist > $sollZahl;
+            default:
+                return $ist >= $sollZahl;
+        }
+    }
+
+    /** Gleichheit: Bool ("true"/"false"/"1"/"0"), Zahl numerisch, Text ohne Gross-/Kleinschreibung. */
+    private function zustandGleich($wert, string $soll): bool
+    {
+        if (is_bool($wert)) {
+            $s = strtolower($soll);
+            if ($s === 'true' || $s === '1') {
+                return $wert === true;
+            }
+            if ($s === 'false' || $s === '0') {
+                return $wert === false;
+            }
+            return false;
+        }
+        if (is_int($wert) || is_float($wert)) {
+            $z = $this->zahlAusText($soll);
+            return $z !== null && abs((float) $wert - $z) < 1e-9;
+        }
+        if (!is_scalar($wert)) {
+            return false;
+        }
+        return mb_strtolower(trim((string) $wert), 'UTF-8') === mb_strtolower($soll, 'UTF-8');
+    }
+
+    /** Zahl aus Text mit Komma oder Punkt, sonst null. */
+    private function zahlAusText(string $t): ?float
+    {
+        $t = str_replace(',', '.', trim($t));
+        return is_numeric($t) ? (float) $t : null;
+    }
+
+    // ---- Archiv und Trend (2.3, 3.2, 4.3) -----------------------------
+
+    /** ID des Archive Control (0 = keins). */
+    private function archivID(): int
+    {
+        try {
+            $ids = @IPS_GetInstanceListByModuleID(self::ARCHIV_MODUL);
+        } catch (Throwable $e) {
+            return 0;
+        }
+        return is_array($ids) && count($ids) > 0 ? (int) $ids[0] : 0;
+    }
+
+    private function istArchiviert(int $vid): bool
+    {
+        $archiv = $this->archivID();
+        if ($archiv === 0 || $vid <= 0 || !IPS_VariableExists($vid)) {
+            return false;
+        }
+        try {
+            return (bool) @AC_GetLoggingStatus($archiv, $vid);
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
+    /** Wirksamer Trend-Zeitraum einer Kachel (0 = aus/nicht moeglich). */
+    private function trendStunden(array $k): int
+    {
+        $o = $this->optionen($k);
+        $s = is_array($o['trend'] ?? null) ? (int) ($o['trend']['stunden'] ?? 0) : 0;
+        if ($s <= 0 || !in_array($s, self::TREND_STUNDEN, true)) {
+            return 0;
+        }
+        $vid = (int) ($k['Variable'] ?? 0);
+        if ($vid <= 0 || !IPS_VariableExists($vid)) {
+            return 0;
+        }
+        if ((int) IPS_GetVariable($vid)['VariableType'] === VARIABLETYPE_STRING) {
+            return 0;
+        }
+        return $this->istArchiviert($vid) ? $s : 0;
+    }
+
+    /**
+     * Gemeinsame Trend-Berechnung fuer MQTT und ?api=verlauf:
+     * 48 Punkte (Mittelwert je Intervall, leer = letzter bekannter Wert), normiert 0-1000.
+     * Rueckgabe ['p' => int[48], 'min' => Text, 'max' => Text] oder null ($fehler gesetzt).
+     */
+    private function trendDaten(int $vid, int $stunden, string &$fehler): ?array
+    {
+        $fehler = '';
+        if ($stunden <= 0 || !in_array($stunden, self::TREND_STUNDEN, true)) {
+            $fehler = 'Ungültiger Zeitraum';
+            return null;
+        }
+        if ($vid <= 0 || !IPS_VariableExists($vid)) {
+            $fehler = 'Variable gibt es nicht';
+            return null;
+        }
+        if ((int) IPS_GetVariable($vid)['VariableType'] === VARIABLETYPE_STRING) {
+            $fehler = 'Variable ist keine Zahl';
+            return null;
+        }
+        if (!$this->istArchiviert($vid)) {
+            $fehler = 'Variable wird nicht archiviert';
+            return null;
+        }
+        $archiv = $this->archivID();
+        $n = self::TREND_PUNKTE;
+        $ende = time();
+        $start = $ende - $stunden * 3600;
+        $schritt = ($ende - $start) / $n;
+        $vorher = null;
+        try {
+            if ($stunden <= 6) {
+                $roh = AC_GetLoggedValues($archiv, $vid, $start, $ende, 0);
+                $feld = 'Value';
+                $davor = AC_GetLoggedValues($archiv, $vid, 0, $start - 1, 1);
+                if (is_array($davor) && isset($davor[0]['Value']) && is_scalar($davor[0]['Value'])) {
+                    $vorher = (float) $davor[0]['Value'];
+                }
+            } else {
+                $roh = AC_GetAggregatedValues($archiv, $vid, 0, $start, $ende, 0);
+                $feld = 'Avg';
+            }
+        } catch (Throwable $e) {
+            $fehler = 'Archivabfrage fehlgeschlagen: ' . $e->getMessage();
+            return null;
+        }
+        $summe = array_fill(0, $n, 0.0);
+        $anzahl = array_fill(0, $n, 0);
+        foreach (is_array($roh) ? $roh : [] as $s) {
+            if (!is_array($s) || !isset($s['TimeStamp'], $s[$feld]) || !is_scalar($s[$feld])) {
+                continue;
+            }
+            $i = (int) floor(((int) $s['TimeStamp'] - $start) / $schritt);
+            $i = max(0, min($n - 1, $i));
+            $summe[$i] += (float) $s[$feld];
+            $anzahl[$i]++;
+        }
+        $letzter = $vorher;
+        if ($letzter === null) {
+            for ($i = 0; $i < $n; $i++) {
+                if ($anzahl[$i] > 0) {
+                    $letzter = $summe[$i] / $anzahl[$i];
+                    break;
+                }
+            }
+        }
+        if ($letzter === null) {
+            $fehler = 'Keine Archivdaten im Zeitraum';
+            return null;
+        }
+        $werte = [];
+        for ($i = 0; $i < $n; $i++) {
+            if ($anzahl[$i] > 0) {
+                $letzter = $summe[$i] / $anzahl[$i];
+            }
+            $werte[] = $letzter;
+        }
+        $min = min($werte);
+        $max = max($werte);
+        $p = [];
+        foreach ($werte as $w) {
+            $p[] = $max > $min ? (int) round(($w - $min) / ($max - $min) * 1000) : 500;
+        }
+        return ['p' => $p, 'min' => $this->zahlText($vid, $min), 'max' => $this->zahlText($vid, $max)];
+    }
+
+    /** <topic>/trend/<id> (nicht retained); ohne $erzwingen nur bei geaenderten Punkten. */
+    private function trendSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $stunden = $this->trendStunden($k);
+        if ($stunden <= 0) {
+            return;
+        }
+        $fehler = '';
+        $t = $this->trendDaten((int) ($k['Variable'] ?? 0), $stunden, $fehler);
+        if ($t === null) {
+            $this->SendDebug('Trend', 'Kachel ' . $id . ': ' . $fehler, 0);
+            return;
+        }
+        $json = (string) json_encode(['v' => 1, 'h' => $stunden, 'p' => $t['p'], 'min' => $t['min'], 'max' => $t['max']],
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $hash = md5($json);
+        if (!$erzwingen && $this->GetBuffer('Trend_' . $id) === $hash) {
+            return;
+        }
+        $this->SetBuffer('Trend_' . $id, $hash);
+        $this->veroeffentlichen('trend/' . $id, $json, false);
+    }
+
+    /** Zahl mit Nachkommastellen und Suffix des Profils/der Darstellung, z. B. "18,2 °C". */
+    private function zahlText(int $vid, float $w): string
+    {
+        $stellen = 0;
+        $suffix = '';
+        try {
+            $info = $this->variablenInfo($vid);
+            $stellen = $info['vtyp'] === VARIABLETYPE_FLOAT ? 1 : 0;
+            if ($info['profil'] !== '' && IPS_VariableProfileExists($info['profil'])) {
+                $profil = IPS_GetVariableProfile($info['profil']);
+                if (isset($profil['Digits'])) {
+                    $stellen = (int) $profil['Digits'];
+                }
+            }
+            $suffix = trim((string) $info['suffix']);
+        } catch (Throwable $e) {
+            // ohne Profil
+        }
+        $t = number_format($w, max(0, min(4, $stellen)), ',', '.');
+        return $suffix === '' ? $t : $t . ' ' . $suffix;
+    }
+
+    // ---- Energie und Balken (2.4, 4.4; energie-kacheln.md 2.2/2.3) ----
+
+    /** Faktor auf Basiseinheit (W, Wh, Liter) aus der Einheit. */
+    private function einheitFaktor(string $einheit): float
+    {
+        return in_array($einheit, ['kW', 'kWh', 'm3', 'm³'], true) ? 1000.0 : 1.0;
+    }
+
+    /**
+     * Quellen aus optionen.energie.quellen, je Rolle (erste gewinnt):
+     * ['vid','art','einheit','faktor','umkehren','farbe','name']
+     */
+    private function quellen(array $o): array
+    {
+        $e = $o['energie'] ?? null;
+        if (!is_array($e) || !is_array($e['quellen'] ?? null)) {
+            return [];
+        }
+        $erg = [];
+        foreach ($e['quellen'] as $q) {
+            if (!is_array($q)) {
+                continue;
+            }
+            $rolle = is_string($q['rolle'] ?? null) ? $q['rolle'] : '';
+            if (!in_array($rolle, self::ENERGIE_ROLLEN, true) || isset($erg[$rolle])) {
+                continue;
+            }
+            $einheit = is_string($q['einheit'] ?? null) ? $q['einheit'] : '';
+            $faktor = isset($q['faktor']) && is_numeric($q['faktor']) ? (float) $q['faktor'] : $this->einheitFaktor($einheit);
+            $art = is_string($q['art'] ?? null) ? $q['art'] : '';
+            if (!in_array($art, self::ENERGIE_ARTEN, true)) {
+                if (in_array($einheit, ['Wh', 'kWh', 'm3', 'm³', 'l'], true)) {
+                    $art = 'zaehler';
+                } elseif ($einheit === '%') {
+                    $art = 'wert';
+                } else {
+                    $art = 'leistung';
+                }
+            }
+            $farbe = isset($q['farbe']) && is_numeric($q['farbe']) ? (int) $q['farbe'] : -1;
+            $erg[$rolle] = [
+                'vid'      => max(0, isset($q['variable']) && is_numeric($q['variable']) ? (int) $q['variable'] : 0),
+                'art'      => $art,
+                'einheit'  => $einheit,
+                'faktor'   => is_finite($faktor) ? $faktor : 1.0,
+                'umkehren' => !empty($q['umkehren']),
+                'farbe'    => $farbe < 0 ? -1 : ($farbe & 0xFFFFFF),
+                'name'     => is_string($q['name'] ?? null) ? $q['name'] : '',
+            ];
+        }
+        return $erg;
+    }
+
+    /** Aktueller Modus einer Energie-Kachel (per Antippen umgeschaltet oder aus den Optionen). */
+    private function energieModus(int $id, array $k): string
+    {
+        $b = $this->GetBuffer('Modus_' . $id);
+        if ($b === 'leistung' || $b === 'tag') {
+            return $b;
+        }
+        $e = $this->optionen($k)['energie'] ?? [];
+        return is_array($e) && ($e['modus'] ?? '') === 'tag' ? 'tag' : 'leistung';
+    }
+
+    /** Momentanwert einer Rolle in W (bzw. %/l/h) mit Faktor und Vorzeichen; Zaehler/fehlend -> null. */
+    private function jetzt(array $quellen, string $rolle): ?float
+    {
+        $q = $quellen[$rolle] ?? null;
+        if ($q === null || $q['vid'] <= 0 || $q['art'] === 'zaehler' || !IPS_VariableExists($q['vid'])) {
+            return null;
+        }
+        try {
+            $w = @GetValue($q['vid']);
+        } catch (Throwable $e) {
+            return null;
+        }
+        if (!is_numeric($w) && !is_bool($w)) {
+            return null;
+        }
+        $f = (float) $w * $q['faktor'];
+        if ($q['umkehren']) {
+            $f = -$f;
+        }
+        return is_finite($f) ? $f : null;
+    }
+
+    /**
+     * Stundenwerte von heute (Index = Stunde 0-23) in Wh bzw. Liter, getrennt nach Vorzeichen:
+     * ['pos' => float[24], 'neg' => float[24]]. Quelle: AC_GetAggregatedValues Stufe 0.
+     * Zaehler (Aggregation Zaehler): Avg = Verbrauch je Stunde; Zaehler mit Standard-Aggregation:
+     * Rueckfall Max je Stunde minus Stand davor. Leistung: Avg x Dauer / 3600.
+     * null = Variable fehlt oder wird nicht archiviert.
+     */
+    private function stundenReihe(array $q): ?array
+    {
+        $vid = $q['vid'];
+        if ($q['art'] === 'wert' || !$this->istArchiviert($vid)) {
+            return null;
+        }
+        $archiv = $this->archivID();
+        $heute0 = (int) strtotime('today 00:00');
+        $jetzt = time();
+        $erg = ['pos' => array_fill(0, 24, 0.0), 'neg' => array_fill(0, 24, 0.0)];
+        try {
+            $daten = AC_GetAggregatedValues($archiv, $vid, 0, $heute0, $jetzt, 0);
+        } catch (Throwable $e) {
+            $this->SendDebug('Energie', 'Archiv ' . $vid . ': ' . $e->getMessage(), 0);
+            return null;
+        }
+        if (!is_array($daten)) {
+            return null;
+        }
+        $daten = array_reverse($daten);   // aelteste zuerst
+
+        if ($q['art'] === 'zaehler') {
+            $istZaehler = false;
+            try {
+                $istZaehler = (int) @AC_GetAggregationType($archiv, $vid) === 1;
+            } catch (Throwable $e) {
+                $istZaehler = false;
+            }
+            $vorher = null;
+            if (!$istZaehler) {
+                $this->SendDebug('Energie', 'Variable ' . $vid . ' ist nicht als Zähler archiviert (Rückfall über Min/Max)', 0);
+                try {
+                    $letzte = AC_GetLoggedValues($archiv, $vid, 0, $heute0 - 1, 1);
+                    if (is_array($letzte) && isset($letzte[0]['Value']) && is_numeric($letzte[0]['Value'])) {
+                        $vorher = (float) $letzte[0]['Value'];
+                    }
+                } catch (Throwable $e) {
+                    $vorher = null;
+                }
+            }
+            foreach ($daten as $s) {
+                if (!is_array($s) || !isset($s['TimeStamp']) || (int) $s['TimeStamp'] < $heute0) {
+                    continue;
+                }
+                $std = (int) date('G', (int) $s['TimeStamp']);
+                if ($istZaehler) {
+                    $erg['pos'][$std] += max(0.0, (float) ($s['Avg'] ?? 0)) * $q['faktor'];
+                    continue;
+                }
+                $max = (float) ($s['Max'] ?? 0);
+                if ($vorher === null) {
+                    $vorher = (float) ($s['Min'] ?? $max);
+                }
+                $d = $max - $vorher;
+                if ($d > 0) {
+                    $erg['pos'][$std] += $d * $q['faktor'];
+                }
+                $vorher = $max;
+            }
+            return $erg;
+        }
+
+        // Leistung: Energie je Stunde = Mittelwert x Dauer
+        foreach ($daten as $s) {
+            if (!is_array($s) || !isset($s['TimeStamp']) || (int) $s['TimeStamp'] < $heute0) {
+                continue;
+            }
+            $ts = (int) $s['TimeStamp'];
+            $dauer = (int) ($s['Duration'] ?? 3600);
+            if ($dauer <= 0) {
+                $dauer = 3600;
+            }
+            $dauer = min($dauer, max(0, $jetzt - $ts));
+            $wh = (float) ($s['Avg'] ?? 0) * $dauer / 3600 * $q['faktor'];
+            if ($q['umkehren']) {
+                $wh = -$wh;
+            }
+            if (!is_finite($wh)) {
+                continue;
+            }
+            $std = (int) date('G', $ts);
+            if ($wh >= 0) {
+                $erg['pos'][$std] += $wh;
+            } else {
+                $erg['neg'][$std] -= $wh;
+            }
+        }
+        return $erg;
+    }
+
+    /** Stundenreihe einer Rolle (mit Zwischenspeicher je Berechnung); null = nicht vorhanden. */
+    private function reihe(array $quellen, string $rolle, array &$cache): ?array
+    {
+        if (!isset($quellen[$rolle]) || $quellen[$rolle]['vid'] <= 0) {
+            return null;
+        }
+        if (!array_key_exists($rolle, $cache)) {
+            $cache[$rolle] = $this->stundenReihe($quellen[$rolle]);
+        }
+        return $cache[$rolle];
+    }
+
+    /** Tagessumme einer Rolle ('pos' oder 'neg') in Wh bzw. Liter; null = nicht vorhanden. */
+    private function tagWert(array $quellen, string $rolle, string $teil, array &$cache): ?float
+    {
+        $r = $this->reihe($quellen, $rolle, $cache);
+        return $r === null ? null : (float) array_sum($r[$teil]);
+    }
+
+    /** Paket fuer Typ "energie" (Modus leistung/tag, energie-kacheln.md 2.2); Feld "modus" zusaetzlich. */
+    private function energiePaket(array $k, string $modus): array
+    {
+        $q = $this->quellen($this->optionen($k));
+        $p = ['v' => 1, 'ts' => time(), 'modus' => $modus];
+        $rund = fn (float $f): int => (int) round($f);
+
+        if ($modus === 'tag') {
+            $c = [];
+            $pv = $this->tagWert($q, 'pv', 'pos', $c);
+            $bezug = $this->tagWert($q, 'netz_bezug', 'pos', $c) ?? $this->tagWert($q, 'netz', 'pos', $c);
+            $einsp = $this->tagWert($q, 'netz_einsp', 'pos', $c) ?? $this->tagWert($q, 'netz', 'neg', $c);
+            $laden = $this->tagWert($q, 'akku_laden', 'pos', $c) ?? $this->tagWert($q, 'akku', 'neg', $c);
+            $entl = $this->tagWert($q, 'akku_entladen', 'pos', $c) ?? $this->tagWert($q, 'akku', 'pos', $c);
+            $haus = $this->tagWert($q, 'haus', 'pos', $c);
+            if ($haus === null && ($pv !== null || $bezug !== null)) {
+                $haus = max(0.0, ($bezug ?? 0.0) + ($pv ?? 0.0) - ($einsp ?? 0.0) + ($entl ?? 0.0) - ($laden ?? 0.0));
+            }
+            $gas = $this->tagWert($q, 'gas', 'pos', $c);
+            $wasser = $this->tagWert($q, 'wasser', 'pos', $c);
+            foreach (['pv' => $pv, 'bezug' => $bezug, 'einsp' => $einsp, 'laden' => $laden, 'entl' => $entl,
+                'haus' => $haus, 'gas' => $gas, 'wasser' => $wasser] as $feld => $w) {
+                if ($w !== null) {
+                    $p[$feld] = $rund($w);
+                }
+            }
+            if ($haus !== null) {
+                $pvDirekt = max(0.0, ($pv ?? 0.0) - ($einsp ?? 0.0) - ($laden ?? 0.0));
+                $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + ($entl ?? 0.0)) / $haus * 100))) : 0;
+                $p['r'] = [$rund($bezug ?? 0.0), $rund($pvDirekt), $rund($entl ?? 0.0)];
+            }
+            return $p;
+        }
+
+        // Modus leistung: Momentanwerte; Netz + = Bezug, Akku + = Entladen
+        $pv = $this->jetzt($q, 'pv');
+        $netz = $this->jetzt($q, 'netz');
+        if ($netz === null) {
+            $b = $this->jetzt($q, 'netz_bezug');
+            $e = $this->jetzt($q, 'netz_einsp');
+            if ($b !== null || $e !== null) {
+                $netz = abs($b ?? 0.0) - abs($e ?? 0.0);
+            }
+        }
+        $akku = $this->jetzt($q, 'akku');
+        if ($akku === null) {
+            $en = $this->jetzt($q, 'akku_entladen');
+            $la = $this->jetzt($q, 'akku_laden');
+            if ($en !== null || $la !== null) {
+                $akku = abs($en ?? 0.0) - abs($la ?? 0.0);
+            }
+        }
+        $soc = $this->jetzt($q, 'akku_soc');
+        $haus = $this->jetzt($q, 'haus');
+        if ($haus === null && ($pv !== null || $netz !== null || $akku !== null)) {
+            $haus = max(0.0, ($netz ?? 0.0) + ($pv ?? 0.0) + ($akku ?? 0.0));
+        }
+        $gas = $this->jetzt($q, 'gas');
+        $wasser = $this->jetzt($q, 'wasser');
+        foreach (['pv' => $pv, 'netz' => $netz, 'akku' => $akku, 'soc' => $soc, 'haus' => $haus,
+            'gas' => $gas, 'wasser' => $wasser] as $feld => $w) {
+            if ($w !== null) {
+                $p[$feld] = $rund($w);
+            }
+        }
+        if ($haus !== null) {
+            $pvDirekt = max(0.0, ($pv ?? 0.0) - max(0.0, -($netz ?? 0.0)) - max(0.0, -($akku ?? 0.0)));
+            $akkuEntl = max(0.0, $akku ?? 0.0);
+            $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + $akkuEntl) / $haus * 100))) : 0;
+            $p['r'] = [$rund(max(0.0, $netz ?? 0.0)), $rund($pvDirekt), $rund($akkuEntl)];
+        }
+        return $p;
+    }
+
+    /**
+     * Zuordnung Paketfeld => ['quelle' => Rolle der Quelle, 'teil' => 'pos'|'neg', 'rolle' => Rolle fuer config].
+     * strom: bezug/pv/entl/einsp/laden (Rueckfall aus vorzeichenbehafteten "netz"/"akku"); einfach: "w".
+     */
+    private function balkenZuordnung(array $quellen, string $ansicht): array
+    {
+        $hat = fn (string $r): bool => isset($quellen[$r]) && $quellen[$r]['vid'] > 0 && $quellen[$r]['art'] !== 'wert';
+        $z = [];
+        if ($ansicht === 'einfach') {
+            $kandidaten = array_unique(array_merge(['gas', 'wasser'], array_keys($quellen)));
+            foreach ($kandidaten as $r) {
+                if ($hat($r)) {
+                    $z['w'] = ['quelle' => $r, 'teil' => 'pos', 'rolle' => $r];
+                    break;
+                }
+            }
+            return $z;
+        }
+        $rueckfall = [
+            'bezug' => ['netz', 'pos'],
+            'pv'    => null,
+            'entl'  => ['akku', 'pos'],
+            'einsp' => ['netz', 'neg'],
+            'laden' => ['akku', 'neg'],
+        ];
+        foreach (self::BALKEN_STROM as $rolle => $feld) {
+            if ($hat($rolle)) {
+                $z[$feld] = ['quelle' => $rolle, 'teil' => 'pos', 'rolle' => $rolle];
+            } elseif ($rueckfall[$feld] !== null && $hat($rueckfall[$feld][0])) {
+                $z[$feld] = ['quelle' => $rueckfall[$feld][0], 'teil' => $rueckfall[$feld][1], 'rolle' => $rolle];
+            }
+        }
+        return $z;
+    }
+
+    /** Paket fuer Typ "balken" (energie-kacheln.md 2.2); sum = Hausverbrauch (strom) bzw. Summe (einfach). */
+    private function balkenPaket(array $k): array
+    {
+        $o = $this->optionen($k);
+        $e = is_array($o['energie'] ?? null) ? $o['energie'] : [];
+        $ansicht = ($e['ansicht'] ?? '') === 'einfach' ? 'einfach' : 'strom';
+        $q = $this->quellen($o);
+        $n = (int) date('G') + 1;
+        $p = ['v' => 1, 't0' => (int) strtotime('today 00:00'), 'n' => $n];
+        $c = [];
+        $summe = 0;
+        foreach ($this->balkenZuordnung($q, $ansicht) as $feld => $z) {
+            $r = $this->reihe($q, $z['quelle'], $c);
+            if ($r === null) {
+                continue;
+            }
+            $werte = [];
+            for ($i = 0; $i < $n; $i++) {
+                $werte[] = (int) round($r[$z['teil']][$i] ?? 0.0);
+            }
+            $p[$feld] = $werte;
+            $s = (int) array_sum($werte);
+            $summe += ($feld === 'einsp' || $feld === 'laden') ? -$s : $s;
+        }
+        $p['sum'] = max(0, $summe);
+        return $p;
+    }
+
+    /** Aenderung gross genug? (Schwelle bzw. 2 %, groesserer Wert gilt; SoC/CO2 ab 1 %; sonst nach 30 s) */
+    private function energieGeaendert(array $alt, array $neu, float $schwelle): bool
+    {
+        foreach (['pv', 'netz', 'akku', 'soc', 'haus', 'gas', 'wasser', 'co2'] as $f) {
+            $a = $alt[$f] ?? null;
+            $b = $neu[$f] ?? null;
+            if ($a === null && $b === null) {
+                continue;
+            }
+            if ($a === null || $b === null) {
+                return true;
+            }
+            $diff = abs((float) $b - (float) $a);
+            $grenze = ($f === 'soc' || $f === 'co2') ? 1.0 : max($schwelle, 0.02 * abs((float) $b));
+            if ($diff > 0 && $diff >= $grenze) {
+                return true;
+            }
+        }
+        // Lebenszeichen: kleine Aenderungen spaetestens nach 30 s
+        if (time() - (int) ($alt['ts'] ?? 0) >= 30) {
+            unset($alt['ts'], $neu['ts']);
+            return json_encode($alt) !== json_encode($neu);
+        }
+        return false;
+    }
+
+    /** <topic>/energie/<id> fuer Typ "energie": leistung nicht retained (gedrosselt), tag retained. */
+    private function energieSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $modus = $this->energieModus($id, $k);
+        if (!$erzwingen && $modus === 'tag' && time() - (int) $this->GetBuffer('EnergieZeit_' . $id) < 60) {
+            return;   // Archivabfragen hoechstens 1/min
+        }
+        $this->SetBuffer('EnergieZeit_' . $id, (string) time());
+        $paket = $this->energiePaket($k, $modus);
+        $alt = json_decode($this->GetBuffer('Energie_' . $id), true);
+        if (!$erzwingen && is_array($alt) && ($alt['modus'] ?? '') === $modus) {
+            if ($modus === 'tag') {
+                $a = $alt;
+                $b = $paket;
+                unset($a['ts'], $b['ts']);
+                if (json_encode($a) === json_encode($b)) {
+                    return;
+                }
+            } else {
+                $e = $this->optionen($k)['energie'] ?? [];
+                $schwelle = is_array($e) && isset($e['schwelle_w']) && is_numeric($e['schwelle_w'])
+                    ? max(0.0, (float) $e['schwelle_w']) : 10.0;
+                if (!$this->energieGeaendert($alt, $paket, $schwelle)) {
+                    return;
+                }
+            }
+        }
+        $json = (string) json_encode($paket, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $this->SetBuffer('Energie_' . $id, $json);
+        $this->veroeffentlichen('energie/' . $id, $json, $modus === 'tag');
+    }
+
+    /** <topic>/energie/<id> fuer Typ "balken" (retained, nur bei Aenderung). */
+    private function balkenSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $json = (string) json_encode($this->balkenPaket($k), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $hash = md5($json);
+        if (!$erzwingen && $this->GetBuffer('Balken_' . $id) === $hash) {
+            return;
+        }
+        $this->SetBuffer('Balken_' . $id, $hash);
+        $this->veroeffentlichen('energie/' . $id, $json, true);
+    }
+
+    // ---- Kalender (2.5, 4.5, 6) -------------------------------------
+
+    /** Variable "LetzteAktualisierung" einer Kalender-Instanz (0 = keine). */
+    private function kalenderVariable(int $instanz): int
+    {
+        if ($instanz <= 0 || !IPS_InstanceExists($instanz)) {
+            return 0;
+        }
+        try {
+            $vid = @IPS_GetObjectIDByIdent('LetzteAktualisierung', $instanz);
+        } catch (Throwable $e) {
+            return 0;
+        }
+        return (is_int($vid) && $vid > 0 && IPS_VariableExists($vid)) ? $vid : 0;
+    }
+
+    /** Text fuer das Display: ohne Emoji/Steuerzeichen, hoechstens MAX_TEXT Zeichen. */
+    private function kalenderText($w): string
+    {
+        if (!is_scalar($w)) {
+            return '';
+        }
+        $s = (string) $w;
+        if (!mb_check_encoding($s, 'UTF-8')) {
+            return '';
+        }
+        $s = (string) preg_replace('/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2B00}-\x{2BFF}\x{FE00}-\x{FE0F}\x{200D}\x{E0000}-\x{E007F}]/u', '', $s);
+        $s = (string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $s);
+        $s = trim((string) preg_replace('/ {2,}/', ' ', $s));
+        return mb_substr($s, 0, self::MAX_TEXT, 'UTF-8');
+    }
+
+    /** Paket <topic>/kalender/<id> aus KAL_Termine() (leere Liste, wenn Modul/Instanz fehlt). */
+    private function kalenderPaket(array $o): array
+    {
+        $kal = is_array($o['kalender'] ?? null) ? $o['kalender'] : [];
+        $instanz = (int) ($kal['instanz'] ?? 0);
+        $tage = max(1, min(31, (int) ($kal['tage'] ?? 7)));
+        $max = max(1, min(20, (int) ($kal['max'] ?? 6)));
+        $jetzt = time();
+        $termine = [];
+        if ($instanz > 0 && IPS_InstanceExists($instanz) && function_exists('KAL_Termine')) {
+            $roh = null;
+            try {
+                $roh = json_decode((string) KAL_Termine($instanz, $tage, $max), true);
+            } catch (Throwable $e) {
+                $this->SendDebug('Kalender', 'KAL_Termine(' . $instanz . '): ' . $e->getMessage(), 0);
+            }
+            foreach (is_array($roh) ? $roh : [] as $t) {
+                if (!is_array($t) || !isset($t['s']) || !is_numeric($t['s'])) {
+                    continue;
+                }
+                $s = (int) $t['s'];
+                $e = isset($t['e']) && is_numeric($t['e']) ? (int) $t['e'] : $s;
+                if ($e < $s) {
+                    $e = $s;
+                }
+                if ($e <= $jetzt && $s < $jetzt) {
+                    continue;   // vorbei
+                }
+                $f = isset($t['f']) && is_numeric($t['f']) ? (int) $t['f'] : -1;
+                $termine[] = [
+                    's'  => $s,
+                    'e'  => $e,
+                    'g'  => !empty($t['g']),
+                    'ti' => $this->kalenderText($t['ti'] ?? ''),
+                    'o'  => $this->kalenderText($t['o'] ?? ''),
+                    'f'  => $f < 0 ? -1 : ($f & 0xFFFFFF),
+                ];
+            }
+            // laufende zuerst, dann nach Beginn
+            usort($termine, function (array $a, array $b) use ($jetzt): int {
+                $la = $a['s'] <= $jetzt ? 0 : 1;
+                $lb = $b['s'] <= $jetzt ? 0 : 1;
+                if ($la !== $lb) {
+                    return $la - $lb;
+                }
+                if ($a['s'] !== $b['s']) {
+                    return $a['s'] <=> $b['s'];
+                }
+                return $a['e'] <=> $b['e'];
+            });
+            $termine = array_slice($termine, 0, $max);
+        }
+        return ['v' => 1, 'ts' => $jetzt, 't' => $termine];
+    }
+
+    private function kalenderSenden(int $id, array $k): void
+    {
+        $paket = $this->kalenderPaket($this->optionen($k));
+        $this->veroeffentlichen('kalender/' . $id, (string) json_encode($paket, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     // ------------------------------------------------------------------
@@ -648,6 +1719,17 @@ class ESP32P4Display extends IPSModule
                     return;
                 case 'werte':
                     $this->jsonAntwort($this->editorWerte((string) ($_GET['ids'] ?? '')));
+                    return;
+                case 'verlauf':
+                    $this->jsonAntwort($this->editorVerlauf((string) ($_GET['id'] ?? ''), (string) ($_GET['stunden'] ?? '')));
+                    return;
+                case 'vorschau':
+                    if ($methode !== 'POST') {
+                        header('Allow: POST');
+                        $this->hookFehler(405, 'Method Not Allowed', 'Vorschau nur per POST.');
+                        return;
+                    }
+                    $this->jsonAntwort($this->editorVorschau((string) file_get_contents('php://input')));
                     return;
             }
             $this->hookFehler(404, 'Not Found', 'Unbekannte Funktion.');
@@ -939,6 +2021,7 @@ class ESP32P4Display extends IPSModule
 
         $kacheln = [];
         foreach ($this->kacheln() as $k) {
+            $optionen = $this->optionen($k);
             $kacheln[] = [
                 'seite'        => (int) ($k['Seite'] ?? 1) - 1,
                 'x'            => (int) ($k['Spalte'] ?? 1) - 1,
@@ -955,6 +2038,7 @@ class ESP32P4Display extends IPSModule
                 'farbe_aktiv'  => $this->farbeInt($k['FarbeAktiv'] ?? -1),
                 'min'          => $this->zahlAusgabe((float) ($k['Min'] ?? 0)),
                 'max'          => $this->zahlAusgabe((float) ($k['Max'] ?? 100)),
+                'optionen'     => count($optionen) > 0 ? $optionen : new stdClass(),   // immer JSON-Objekt
             ];
         }
 
@@ -1005,7 +2089,8 @@ class ESP32P4Display extends IPSModule
         }
         $seiten = [];
         $kacheln = [];
-        $fehler = $this->layoutPruefen($daten, $seiten, $kacheln);
+        $warnungen = [];
+        $fehler = $this->layoutPruefen($daten, $seiten, $kacheln, $warnungen);
         if ($fehler !== '') {
             return ['ok' => false, 'fehler' => $fehler];
         }
@@ -1017,17 +2102,23 @@ class ESP32P4Display extends IPSModule
             return ['ok' => false, 'fehler' => 'Speichern in Symcon fehlgeschlagen: ' . $e->getMessage()];
         }
         $this->SendDebug('Editor', 'Layout gespeichert: ' . count($seiten) . ' Seiten, ' . count($kacheln) . ' Kacheln', 0);
-        return ['ok' => true];
+        $antwort = ['ok' => true];
+        if (count($warnungen) > 0) {
+            $antwort['warnungen'] = $warnungen;
+        }
+        return $antwort;
     }
 
     /**
      * Prueft das Editor-Layout (0-basiert) vollstaendig und wandelt es in die
      * Listen-Eigenschaften (1-basiert) um. Rueckgabe: Fehlertext oder ''.
+     * Fehlende Variablen/Skripte sind nur Warnungen ($warnungen), kein Abbruch.
      */
-    private function layoutPruefen(array $daten, array &$seitenListe, array &$kachelListe): string
+    private function layoutPruefen(array $daten, array &$seitenListe, array &$kachelListe, array &$warnungen): string
     {
         $seitenListe = [];
         $kachelListe = [];
+        $warnungen = [];
 
         if (!isset($daten['seiten']) || !is_array($daten['seiten']) || !$this->istListe($daten['seiten'])) {
             return 'Die Liste der Seiten fehlt.';
@@ -1133,14 +2224,20 @@ class ESP32P4Display extends IPSModule
                 return $nr . ': Die Variable muss eine Objekt-ID sein.';
             }
             if ($variable > 0 && !IPS_VariableExists($variable)) {
-                return $nr . ': Die Variable #' . $variable . ' gibt es nicht (mehr).';
+                $warnungen[] = $nr . ': Die Variable #' . $variable . ' gibt es nicht (mehr).';
             }
             $skript = $this->ganzzahl($k['skript'] ?? 0);
             if ($skript === null || $skript < 0) {
                 return $nr . ': Das Skript muss eine Objekt-ID sein.';
             }
             if ($skript > 0 && !IPS_ScriptExists($skript)) {
-                return $nr . ': Das Skript #' . $skript . ' gibt es nicht (mehr).';
+                $warnungen[] = $nr . ': Das Skript #' . $skript . ' gibt es nicht (mehr).';
+            }
+
+            $optionen = [];
+            $fehler = $this->optionenPruefen($k['optionen'] ?? [], $typ, $nr, $optionen, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
             }
 
             $farben = [];
@@ -1177,8 +2274,244 @@ class ESP32P4Display extends IPSModule
                 'FarbeAktiv'  => $farben['farbe_aktiv'],
                 'Min'         => (float) $min,
                 'Max'         => (float) $max,
+                'Optionen'    => count($optionen) > 0
+                    ? (string) json_encode($optionen, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '',
             ];
         }
+        return '';
+    }
+
+    /**
+     * Prueft und normalisiert das Objekt "optionen" einer Kachel (schnittstelle-kacheln-2.md 2, 3.4).
+     * $aus = bereinigte Optionen (nur bekannte Felder). Rueckgabe: Fehlertext oder ''.
+     */
+    private function optionenPruefen($o, string $typ, string $nr, array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($o === null) {
+            return '';
+        }
+        // {} kommt als [] an; eine nichtleere Liste ist kein Objekt
+        if (!is_array($o) || ($o !== [] && $this->istListe($o))) {
+            return $nr . ': „optionen“ muss ein Objekt sein.';
+        }
+
+        // zeile2
+        if (isset($o['zeile2'])) {
+            $z2 = $o['zeile2'];
+            if (!is_string($z2) || !mb_check_encoding($z2, 'UTF-8')) {
+                return $nr . ': Die 2. Zeile muss ein Text sein.';
+            }
+            if (mb_strlen($z2, 'UTF-8') > self::MAX_TEXT) {
+                return $nr . ': Die 2. Zeile ist zu lang (höchstens ' . self::MAX_TEXT . ' Zeichen).';
+            }
+            if ($z2 !== '') {
+                $aus['zeile2'] = $z2;
+            }
+        }
+
+        // zustaende
+        if (isset($o['zustaende'])) {
+            $liste = $o['zustaende'];
+            if (!is_array($liste) || !$this->istListe($liste)) {
+                return $nr . ': Die Zustände müssen eine Liste sein.';
+            }
+            if (count($liste) > self::MAX_ZUSTAENDE) {
+                return $nr . ': Höchstens ' . self::MAX_ZUSTAENDE . ' Zustände erlaubt.';
+            }
+            $regeln = [];
+            foreach ($liste as $j => $r) {
+                $rn = $nr . ', Zustand ' . ($j + 1);
+                if (!is_array($r)) {
+                    return $rn . ': ungültige Angaben.';
+                }
+                $op = $r['op'] ?? null;
+                if (!is_string($op) || !in_array($op, self::ZUSTAND_OPS, true)) {
+                    return $rn . ': Unbekannter Vergleich (erlaubt: ' . implode(' ', self::ZUSTAND_OPS) . ').';
+                }
+                $wert = $r['wert'] ?? '';
+                if (is_bool($wert)) {
+                    $wert = $wert ? 'true' : 'false';
+                } elseif (is_int($wert) || is_float($wert)) {
+                    $wert = (string) $wert;
+                }
+                if (!is_string($wert) || !mb_check_encoding($wert, 'UTF-8') || mb_strlen($wert, 'UTF-8') > self::MAX_TEXT) {
+                    return $rn . ': Der Vergleichswert muss ein Text (höchstens ' . self::MAX_TEXT . ' Zeichen) sein.';
+                }
+                if (in_array($op, ['<', '<=', '>', '>='], true) && $this->zahlAusText($wert) === null) {
+                    return $rn . ': Für „' . $op . '“ muss der Vergleichswert eine Zahl sein.';
+                }
+                $text = $r['text'] ?? '';
+                if (!is_string($text) || !mb_check_encoding($text, 'UTF-8') || mb_strlen($text, 'UTF-8') > self::MAX_TEXT) {
+                    return $rn . ': Der Text muss ein Text (höchstens ' . self::MAX_TEXT . ' Zeichen) sein.';
+                }
+                $farbe = $this->ganzzahl($r['farbe'] ?? -1);
+                if ($farbe === null || $farbe < -1 || $farbe > 0xFFFFFF) {
+                    return $rn . ': Die Farbe ist ungültig.';
+                }
+                $symbol = $r['symbol'] ?? '';
+                if (!is_string($symbol) || strlen($symbol) > self::MAX_SYMBOL) {
+                    return $rn . ': Das Symbol ist ungültig.';
+                }
+                $regeln[] = ['op' => $op, 'wert' => $wert, 'text' => $text, 'farbe' => $farbe, 'symbol' => $symbol];
+            }
+            if (count($regeln) > 0) {
+                $aus['zustaende'] = $regeln;
+            }
+        }
+
+        // trend
+        if (isset($o['trend'])) {
+            $t = $o['trend'];
+            $stunden = is_array($t) ? $this->ganzzahl($t['stunden'] ?? 0) : null;
+            if ($stunden === null || !in_array($stunden, self::TREND_STUNDEN, true)) {
+                return $nr . ': Der Trend-Zeitraum ist ungültig (erlaubt: 0, 1, 6, 24, 168 Stunden).';
+            }
+            if ($stunden > 0) {
+                $aus['trend'] = ['stunden' => $stunden];
+            }
+        }
+
+        // energie
+        if (isset($o['energie'])) {
+            $energie = [];
+            $fehler = $this->energiePruefen($o['energie'], $nr, $energie, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            if (count($energie) > 0) {
+                $aus['energie'] = $energie;
+            }
+        }
+
+        // kalender
+        if (isset($o['kalender']) || $typ === 'kalender') {
+            $kal = $o['kalender'] ?? [];
+            if (!is_array($kal)) {
+                return $nr . ': Die Kalender-Angaben sind ungültig.';
+            }
+            $instanz = $this->ganzzahl($kal['instanz'] ?? 0);
+            $tage = $this->ganzzahl($kal['tage'] ?? 7);
+            $max = $this->ganzzahl($kal['max'] ?? 6);
+            if ($instanz === null || $instanz < 0) {
+                return $nr . ': Die Kalender-Instanz muss eine Objekt-ID sein.';
+            }
+            if ($typ === 'kalender' && ($instanz === 0 || !IPS_InstanceExists($instanz))) {
+                return $nr . ': Kalender-Instanz ' . ($instanz > 0 ? '#' . $instanz . ' ' : '') . 'fehlt.';
+            }
+            if ($tage === null || $tage < 1 || $tage > 31) {
+                return $nr . ': Kalender: 1 bis 31 Tage erlaubt.';
+            }
+            if ($max === null || $max < 1 || $max > 20) {
+                return $nr . ': Kalender: 1 bis 20 Termine erlaubt.';
+            }
+            if ($instanz > 0 && $typ === 'kalender' && !function_exists('KAL_Termine')) {
+                $warnungen[] = $nr . ': Das Modul „Kalender“ ist nicht installiert (KAL_Termine fehlt).';
+            }
+            $aus['kalender'] = ['instanz' => $instanz, 'tage' => $tage, 'max' => $max];
+        }
+        return '';
+    }
+
+    /** Prueft den Block optionen.energie (energie-kacheln.md 3.1). */
+    private function energiePruefen($e, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if (!is_array($e) || ($e !== [] && $this->istListe($e))) {
+            return $nr . ': Die Energie-Angaben müssen ein Objekt sein.';
+        }
+        $modus = $e['modus'] ?? 'leistung';
+        if (!in_array($modus, ['leistung', 'tag'], true)) {
+            return $nr . ': Energie-Modus muss „leistung“ oder „tag“ sein.';
+        }
+        $schwelle = $e['schwelle_w'] ?? 10;
+        if (!$this->istZahl($schwelle) || (float) $schwelle < 0) {
+            return $nr . ': Die Schwelle (W) muss eine Zahl ≥ 0 sein.';
+        }
+        $ansicht = $e['ansicht'] ?? 'strom';
+        if (!in_array($ansicht, ['strom', 'einfach'], true)) {
+            return $nr . ': Balken-Ansicht muss „strom“ oder „einfach“ sein.';
+        }
+        $quellen = $e['quellen'] ?? [];
+        if (!is_array($quellen) || !$this->istListe($quellen)) {
+            return $nr . ': Die Energie-Quellen müssen eine Liste sein.';
+        }
+        if (count($quellen) > self::MAX_QUELLEN) {
+            return $nr . ': Höchstens ' . self::MAX_QUELLEN . ' Energie-Quellen erlaubt.';
+        }
+        $liste = [];
+        $rollen = [];
+        foreach ($quellen as $j => $q) {
+            $qn = $nr . ', Quelle ' . ($j + 1);
+            if (!is_array($q)) {
+                return $qn . ': ungültige Angaben.';
+            }
+            $rolle = $q['rolle'] ?? null;
+            if (!is_string($rolle) || !in_array($rolle, self::ENERGIE_ROLLEN, true)) {
+                return $qn . ': Unbekannte Rolle.';
+            }
+            if (isset($rollen[$rolle])) {
+                return $qn . ': Die Rolle „' . $rolle . '“ ist doppelt.';
+            }
+            $rollen[$rolle] = true;
+            $vid = $this->ganzzahl($q['variable'] ?? 0);
+            if ($vid === null || $vid < 0) {
+                return $qn . ': Die Variable muss eine Objekt-ID sein.';
+            }
+            if ($vid > 0 && !IPS_VariableExists($vid)) {
+                $warnungen[] = $qn . ' (' . $rolle . '): Die Variable #' . $vid . ' gibt es nicht (mehr).';
+            }
+            $eintrag = ['rolle' => $rolle, 'variable' => $vid];
+            if (isset($q['art'])) {
+                if (!in_array($q['art'], self::ENERGIE_ARTEN, true)) {
+                    return $qn . ': Unbekannte Art (erlaubt: ' . implode(', ', self::ENERGIE_ARTEN) . ').';
+                }
+                $eintrag['art'] = $q['art'];
+            }
+            if (isset($q['einheit'])) {
+                if (!is_string($q['einheit']) || strlen($q['einheit']) > 16) {
+                    return $qn . ': Die Einheit ist ungültig.';
+                }
+                $eintrag['einheit'] = $q['einheit'];
+            }
+            foreach (['faktor', 'kwh_je_m3'] as $feld) {
+                if (isset($q[$feld])) {
+                    if (!$this->istZahl($q[$feld])) {
+                        return $qn . ': „' . $feld . '“ muss eine Zahl sein.';
+                    }
+                    $eintrag[$feld] = $q[$feld];
+                }
+            }
+            if (isset($q['umkehren'])) {
+                $eintrag['umkehren'] = (bool) $q['umkehren'];
+            }
+            if (isset($q['farbe'])) {
+                $f = $this->ganzzahl($q['farbe']);
+                if ($f === null || $f < -1 || $f > 0xFFFFFF) {
+                    return $qn . ': Die Farbe ist ungültig.';
+                }
+                $eintrag['farbe'] = $f;
+            }
+            if (isset($q['name'])) {
+                if (!is_string($q['name']) || !mb_check_encoding($q['name'], 'UTF-8') || mb_strlen($q['name'], 'UTF-8') > self::MAX_TEXT) {
+                    return $qn . ': Der Name ist ungültig (höchstens ' . self::MAX_TEXT . ' Zeichen).';
+                }
+                if ($q['name'] !== '') {
+                    $eintrag['name'] = $q['name'];
+                }
+            }
+            if ($vid > 0 && IPS_VariableExists($vid) && ($eintrag['art'] ?? '') !== 'wert' && !$this->istArchiviert($vid)) {
+                $warnungen[] = $qn . ' (' . $rolle . '): Die Variable #' . $vid . ' wird nicht archiviert (keine Tages-/Stundenwerte).';
+            }
+            $liste[] = $eintrag;
+        }
+        $aus = [
+            'modus'      => $modus,
+            'umschalten' => !empty($e['umschalten']),
+            'schwelle_w' => $schwelle,
+            'ansicht'    => $ansicht,
+            'quellen'    => $liste,
+        ];
         return '';
     }
 
@@ -1233,7 +2566,7 @@ class ESP32P4Display extends IPSModule
             try {
                 $o = IPS_GetObject($vid);
                 $info = $this->variablenInfo($vid);
-                [$pfad, $raum] = $this->pfadUndRaum((int) $o['ParentID'], $cache);
+                [$pfad, $raum, $kat] = $this->pfadUndRaum((int) $o['ParentID'], $cache);
                 $name = (string) $o['ObjectName'];
                 $objektIcon = (string) ($o['ObjectIcon'] ?? '');
                 $aktion = (bool) HasAction($vid);
@@ -1245,6 +2578,7 @@ class ESP32P4Display extends IPSModule
                     'name'   => $name,
                     'pfad'   => $pfad,
                     'raum'   => $raum,
+                    'kat'    => $kat,
                     'vtyp'   => $info['vtyp'],
                     'profil' => $info['profil'],
                     'aktion' => $aktion,
@@ -1268,13 +2602,14 @@ class ESP32P4Display extends IPSModule
             $sid = (int) $sid;
             try {
                 $o = IPS_GetObject($sid);
-                [$pfad, $raum] = $this->pfadUndRaum((int) $o['ParentID'], $cache);
+                [$pfad, $raum, $kat] = $this->pfadUndRaum((int) $o['ParentID'], $cache);
                 $objekte[] = [
                     'id'     => $sid,
                     'objekt' => 'skript',
                     'name'   => (string) $o['ObjectName'],
                     'pfad'   => $pfad,
                     'raum'   => $raum,
+                    'kat'    => $kat,
                     'vtyp'   => -1,
                     'profil' => '',
                     'aktion' => true,
@@ -1301,7 +2636,109 @@ class ESP32P4Display extends IPSModule
         $raeume = array_map('strval', array_keys($raeume));
         sort($raeume, SORT_STRING | SORT_FLAG_CASE);
 
-        return ['raeume' => $raeume, 'objekte' => $objekte];
+        // alle Kategorien ab Wurzel (fuer die Kategorie-Auswahl im Editor)
+        $kategorien = [];
+        foreach (IPS_GetCategoryList() as $cid) {
+            $cid = (int) $cid;
+            try {
+                $o = IPS_GetObject($cid);
+                $name = (string) $o['ObjectName'];
+                [$elternPfad] = $this->pfadUndRaum((int) $o['ParentID'], $cache);
+                $kategorien[] = [
+                    'id'     => $cid,
+                    'name'   => $name,
+                    'pfad'   => $elternPfad === '' ? $name : $elternPfad . ' / ' . $name,
+                    'eltern' => (int) $o['ParentID'],
+                ];
+            } catch (Throwable $e) {
+                $this->SendDebug('Bibliothek', 'Kategorie ' . $cid . ': ' . $e->getMessage(), 0);
+            }
+        }
+        usort($kategorien, function (array $a, array $b): int {
+            $c = strcasecmp($a['pfad'], $b['pfad']);
+            return $c !== 0 ? $c : $a['id'] <=> $b['id'];
+        });
+
+        // Instanzen des Moduls "Kalender" (leer, wenn nicht installiert)
+        $kalender = [];
+        try {
+            $ids = @IPS_GetInstanceListByModuleID(self::KALENDER_MODUL);
+        } catch (Throwable $e) {
+            $ids = [];
+        }
+        foreach (is_array($ids) ? $ids : [] as $kid) {
+            $kid = (int) $kid;
+            if (IPS_InstanceExists($kid)) {
+                $kalender[] = ['id' => $kid, 'name' => IPS_GetName($kid)];
+            }
+        }
+
+        return ['raeume' => $raeume, 'kategorien' => $kategorien, 'kalender' => $kalender, 'objekte' => $objekte];
+    }
+
+    // ---- api=verlauf / api=vorschau ------------------------------------
+
+    /** ?api=verlauf&id=..&stunden=1|6|24|168 (gleiche Berechnung wie <topic>/trend/<id>). */
+    private function editorVerlauf(string $id, string $stunden): array
+    {
+        if ($id === '' || strlen($id) > 10 || !ctype_digit($id)) {
+            return ['ok' => false, 'fehler' => 'Ungültige Variablen-ID'];
+        }
+        if ($stunden === '' || strlen($stunden) > 4 || !ctype_digit($stunden)) {
+            return ['ok' => false, 'fehler' => 'Ungültiger Zeitraum'];
+        }
+        $fehler = '';
+        $t = $this->trendDaten((int) $id, (int) $stunden, $fehler);
+        if ($t === null) {
+            return ['ok' => false, 'fehler' => $fehler];
+        }
+        return ['ok' => true, 'p' => $t['p'], 'min' => $t['min'], 'max' => $t['max']];
+    }
+
+    /** ?api=vorschau (POST, eine Kachel im Editorformat) -> Paket wie fuer das Display. */
+    private function editorVorschau(string $body): array
+    {
+        if (strlen($body) > 256 * 1024) {
+            return ['ok' => false, 'fehler' => 'Die gesendeten Daten sind zu groß.'];
+        }
+        $k = json_decode($body, true);
+        if (!is_array($k)) {
+            return ['ok' => false, 'fehler' => 'Die gesendeten Daten sind kein gültiges JSON.'];
+        }
+        $typ = is_string($k['typ'] ?? null) ? $k['typ'] : '';
+        if (!in_array($typ, ['energie', 'balken', 'kalender'], true)) {
+            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken und kalender.'];
+        }
+        $optionen = [];
+        $warnungen = [];
+        $fehler = $this->optionenPruefen($k['optionen'] ?? [], $typ, 'Kachel', $optionen, $warnungen);
+        if ($fehler !== '') {
+            return ['ok' => false, 'fehler' => $fehler];
+        }
+        $kachel = [
+            'Typ'      => $typ,
+            'Variable' => 0,
+            'Skript'   => 0,
+            'Optionen' => $optionen,
+        ];
+        try {
+            if ($typ === 'energie') {
+                $en = $optionen['energie'] ?? [];
+                $modus = is_array($en) && ($en['modus'] ?? '') === 'tag' ? 'tag' : 'leistung';
+                $paket = $this->energiePaket($kachel, $modus);
+            } elseif ($typ === 'balken') {
+                $paket = $this->balkenPaket($kachel);
+            } else {
+                $paket = $this->kalenderPaket($optionen);
+            }
+        } catch (Throwable $e) {
+            return ['ok' => false, 'fehler' => 'Berechnung fehlgeschlagen: ' . $e->getMessage()];
+        }
+        $antwort = ['ok' => true, 'paket' => $paket];
+        if (count($warnungen) > 0) {
+            $antwort['warnungen'] = $warnungen;
+        }
+        return $antwort;
     }
 
     private function editorWerte(string $ids): array
@@ -1487,11 +2924,15 @@ class ESP32P4Display extends IPSModule
         return $erg;
     }
 
-    /** Pfad (Namen der Eltern, " / ") und Raum (naechste Kategorie nach oben, sonst ""). */
+    /**
+     * Pfad (Namen der Eltern, " / "), Raum (naechste Kategorie nach oben, sonst "") und
+     * IDs aller Kategorien oberhalb (von aussen nach innen).
+     */
     private function pfadUndRaum(int $parent, array &$cache): array
     {
         $namen = [];
         $raum = '';
+        $kat = [];
         $schutz = 0;
         while ($parent > 0 && $schutz++ < 64) {
             if (!isset($cache[$parent])) {
@@ -1503,12 +2944,15 @@ class ESP32P4Display extends IPSModule
             }
             [$name, $typ, $naechster] = $cache[$parent];
             array_unshift($namen, $name);
-            if ($raum === '' && $typ === 0) {   // ObjectType 0 = Kategorie
-                $raum = $name;
+            if ($typ === 0) {                   // ObjectType 0 = Kategorie
+                if ($raum === '') {
+                    $raum = $name;
+                }
+                array_unshift($kat, $parent);
             }
             $parent = $naechster;
         }
-        return [implode(' / ', $namen), $raum];
+        return [implode(' / ', $namen), $raum, $kat];
     }
 
     /**

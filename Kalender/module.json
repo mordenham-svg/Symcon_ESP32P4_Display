@@ -1,0 +1,13 @@
+{
+    "id": "{7E3A1D52-4C8B-4F0A-9B61-2D5E8C7A3F14}",
+    "name": "Kalender",
+    "type": 3,
+    "vendor": "",
+    "aliases": [
+        "Kalender (iCal)"
+    ],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "KAL"
+}

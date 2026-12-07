@@ -6,8 +6,10 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?datei=<pfad>     Datei aus ESP32P4Display/editor/
         ?api=laden        Layout
         ?api=speichern    POST, validiert und speichert NUR im Speicher (Ausgabe auf der Konsole)
-        ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses
+        ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses (mit kategorien, kat, kalender)
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
+        ?api=verlauf&id=…&stunden=1|6|24|168   erzeugte Trendkurve (48 Punkte 0–1000)
+        ?api=vorschau     POST, eine Kachel (energie/balken/kalender) -> Beispielpaket wie fuers Display
 
 Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
                 [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]
@@ -24,11 +26,14 @@ Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
 import argparse
 import base64
 import json
+import math
 import os
 import random
 import re
 import sys
 import threading
+import time
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -46,7 +51,14 @@ CONTENT_TYPES = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
 }
-TYPEN = {"schalter", "taster", "dimmer", "anzeige"}
+TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "kalender"}
+OHNE_VARIABLE = {"frei", "energie", "balken", "kalender", "taster"}   # Variable nicht noetig
+ZUSTAND_OPS = {"=", "!=", "<", "<=", ">", ">=", "*"}
+TREND_STUNDEN = {0, 1, 6, 24, 168}
+# Instanzen des Moduls „Kalender“ (schnittstelle-kacheln-2.md 3.1)
+KALENDER = [{"id": 23456, "name": "Familie"}, {"id": 23461, "name": "Müllabfuhr"}]
+# Variablen in diesen Räumen gelten als nicht archiviert (verlauf -> Fehler)
+NICHT_ARCHIVIERT = {"Hobbyraum", "Vorratsraum"}
 
 # ---------------------------------------------------------------------------
 # Formatierung wie GetValueFormatted (deutsch)
@@ -377,8 +389,31 @@ def schwanken(objekte, rnd):
 # Zustand
 # ---------------------------------------------------------------------------
 
+def kategorien_erzeugen(objekte):
+    """Kategorienbaum aus den Pfaden der Objekte (alles ausser dem letzten Pfadteil = Kategorie);
+    setzt je Objekt "kat" = IDs aller Kategorien darueber (von aussen nach innen)."""
+    kat = {}
+    naechste = [10000]
+
+    def hole(teile):
+        pfad = " / ".join(teile)
+        if pfad not in kat:
+            eltern = hole(teile[:-1])["id"] if len(teile) > 1 else 0
+            naechste[0] += 7
+            kat[pfad] = {"id": naechste[0], "name": teile[-1], "pfad": pfad, "eltern": eltern}
+        return kat[pfad]
+
+    # leere Kategorie, damit sichtbar ist, dass wirklich alle Ordner kommen
+    hole(["Haus", "Archiv"])
+    for o in objekte:
+        teile = o["pfad"].split(" / ")[:-1]
+        o["kat"] = [hole(teile[:i])["id"] for i in range(1, len(teile) + 1)]
+    return sorted(kat.values(), key=lambda k: k["pfad"].casefold())
+
+
 SPERRE = threading.Lock()
 OBJEKTE = bibliothek_erzeugen()
+KATEGORIEN = kategorien_erzeugen(OBJEKTE)
 NACH_ID = {o["id"]: o for o in OBJEKTE}
 ZUFALL = random.Random()
 
@@ -390,7 +425,8 @@ def finde(raum, name):
     raise KeyError(f"{raum}/{name}")
 
 
-def kachel(seite, x, y, raum, name, typ, b=1, h=1, text=None, symbol=None, symbol_aktiv="", farbe=-1, farbe_aktiv=-1):
+def kachel(seite, x, y, raum, name, typ, b=1, h=1, text=None, symbol=None, symbol_aktiv="", farbe=-1, farbe_aktiv=-1,
+           optionen=None):
     o = finde(raum, name)
     ist_skript = o["objekt"] == "skript"
     return {
@@ -399,7 +435,59 @@ def kachel(seite, x, y, raum, name, typ, b=1, h=1, text=None, symbol=None, symbo
         "variable": 0 if ist_skript else o["id"], "skript": o["id"] if ist_skript else 0,
         "symbol": symbol if symbol is not None else o["symbol"], "symbol_aktiv": symbol_aktiv,
         "farbe": farbe, "farbe_aktiv": farbe_aktiv, "min": o["min"], "max": o["max"],
+        "optionen": optionen or {},
     }
+
+
+def freie_kachel(seite, x, y, typ, text, b=1, h=1, symbol="", farbe=-1, optionen=None, variable=0):
+    return {
+        "seite": seite, "x": x, "y": y, "b": b, "h": h, "typ": typ, "text": text,
+        "variable": variable, "skript": 0, "symbol": symbol, "symbol_aktiv": "",
+        "farbe": farbe, "farbe_aktiv": -1, "min": 0, "max": 100, "optionen": optionen or {},
+    }
+
+
+def quelle(rolle, raum, name, einheit, umkehren=False, farbe=-1, art=None):
+    faktor = {"kW": 1000, "kWh": 1000, "m3": 1000}.get(einheit, 1)
+    if art is None:
+        art = "zaehler" if einheit in ("Wh", "kWh", "l", "m3") else ("wert" if einheit == "%" else "leistung")
+    return {"rolle": rolle, "variable": finde(raum, name)["id"], "art": art, "einheit": einheit,
+            "faktor": faktor, "umkehren": umkehren, "farbe": farbe}
+
+
+def energie_seite(seite, pos):
+    """Kacheln der Beispielseite „Energie & Termine“; pos: Name -> (x, y)."""
+    aussen = finde("Garten", "Außentemperatur")
+    return [
+        freie_kachel(seite, *pos["energie"], "energie", "Energie", b=2, h=2, optionen={"energie": {
+            "modus": "leistung", "umschalten": True, "schwelle_w": 10, "quellen": [
+                quelle("pv", "Energie", "PV-Erzeugung", "W", farbe=0xF5BF3D),
+                quelle("netz", "Energie", "Einspeisung", "W", umkehren=True),
+                quelle("akku", "Energie", "Batterie Ladeleistung", "W", umkehren=True),
+                quelle("akku_soc", "Energie", "Batterie Ladestand", "%"),
+                quelle("haus", "Energie", "Hausverbrauch", "W"),
+                quelle("netz_bezug", "Energie", "Zählerstand Bezug", "kWh"),
+                quelle("netz_einsp", "Energie", "Zählerstand Einspeisung", "kWh"),
+            ]}}),
+        freie_kachel(seite, *pos["balken"], "balken", "Strom heute", b=2, h=1, optionen={"energie": {
+            "ansicht": "strom", "quellen": [
+                quelle("netz_bezug", "Energie", "Zählerstand Bezug", "kWh"),
+                quelle("pv", "Energie", "PV Ertrag heute", "kWh"),
+                quelle("netz_einsp", "Energie", "Zählerstand Einspeisung", "kWh"),
+            ]}}),
+        freie_kachel(seite, *pos["kalender"], "kalender", "Termine", b=2, h=1, symbol="calendar-days",
+                     optionen={"kalender": {"instanz": KALENDER[0]["id"], "tage": 7, "max": 6}}),
+        freie_kachel(seite, *pos["frei"], "frei", "Außen", symbol="temperature-half", variable=aussen["id"], optionen={
+            "zeile2": "Garten",
+            "zustaende": [
+                {"op": "<", "wert": "5", "text": "{wert} – kalt", "farbe": 0x3498DB, "symbol": "snowflake"},
+                {"op": ">=", "wert": "25", "text": "{wert} – warm", "farbe": 0xE74C3C, "symbol": "temperature-full"},
+                {"op": "*", "wert": "", "text": "", "farbe": -1, "symbol": ""},
+            ],
+            "trend": {"stunden": 24}}),
+        freie_kachel(seite, *pos["frei2"], "frei", "Willkommen", symbol="house", farbe=0x34495E,
+                     optionen={"zeile2": "Familie Muster"}),
+    ]
 
 
 LAYOUT = {
@@ -407,6 +495,7 @@ LAYOUT = {
         {"name": "Start", "spalten": 2, "zeilen": 3},
         {"name": "Licht", "spalten": 3, "zeilen": 4},
         {"name": "Energie", "spalten": 2, "zeilen": 4},
+        {"name": "Energie & Termine", "spalten": 2, "zeilen": 5},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -422,6 +511,7 @@ LAYOUT = {
         kachel(2, 0, 0, "Energie", "PV-Erzeugung", "anzeige", b=2, text="PV-Anlage", farbe=0x2a3a2a),
         kachel(2, 0, 1, "Energie", "Hausverbrauch", "anzeige", text="Verbrauch"),
         kachel(2, 1, 1, "Energie", "Batterie Ladestand", "anzeige", text="Speicher"),
+        *energie_seite(3, {"energie": (0, 0), "balken": (0, 2), "kalender": (0, 3), "frei": (0, 4), "frei2": (1, 4)}),
     ],
 }
 
@@ -431,6 +521,7 @@ LAYOUT_LCD4B = {
         {"name": "Start", "spalten": 3, "zeilen": 3},
         {"name": "Licht", "spalten": 2, "zeilen": 2},
         {"name": "Energie", "spalten": 4, "zeilen": 4},
+        {"name": "Energie & Termine", "spalten": 4, "zeilen": 4},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -450,6 +541,7 @@ LAYOUT_LCD4B = {
         kachel(2, 3, 1, "Energie", "Strompreis", "anzeige", text="Preis"),
         kachel(2, 0, 2, "Energie", "PV Ertrag heute", "anzeige", b=2, text="PV heute"),
         kachel(2, 2, 2, "Energie", "Verbrauch heute", "anzeige", b=2, text="Verbrauch heute"),
+        *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
     ],
 }
 
@@ -459,6 +551,7 @@ LAYOUT_QUER = {
         {"name": "Start", "spalten": 4, "zeilen": 3},
         {"name": "Licht", "spalten": 5, "zeilen": 3},
         {"name": "Energie", "spalten": 4, "zeilen": 2},
+        {"name": "Energie & Termine", "spalten": 4, "zeilen": 3},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -487,6 +580,7 @@ LAYOUT_QUER = {
         kachel(2, 1, 1, "Energie", "Einspeisung", "anzeige", text="Einspeisung"),
         kachel(2, 2, 1, "Energie", "PV Ertrag heute", "anzeige", text="PV heute"),
         kachel(2, 3, 1, "Energie", "Strompreis", "anzeige", text="Preis"),
+        *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
     ],
 }
 
@@ -526,8 +620,62 @@ def ist_zahl(v):
     return (isinstance(v, (int, float))) and not isinstance(v, bool)
 
 
+def optionen_pruefen(i, opt, typ, warnungen):
+    """Feld optionen einer Kachel (schnittstelle-kacheln-2.md 2 und 3.4) -> (optionen, None) oder (None, Fehler)."""
+    if opt is None:
+        opt = {}
+    if not isinstance(opt, dict):
+        return None, f"Kachel {i}: „optionen“ muss ein Objekt sein"
+    z2 = opt.get("zeile2", "")
+    if not isinstance(z2, str) or len(z2) > 47:
+        return None, f"Kachel {i}: „Zeile 2“ muss Text mit höchstens 47 Zeichen sein"
+    regeln = opt.get("zustaende", [])
+    if not isinstance(regeln, list) or len(regeln) > 8:
+        return None, f"Kachel {i}: höchstens 8 Zustände erlaubt"
+    for n, r in enumerate(regeln, 1):
+        if not isinstance(r, dict) or r.get("op") not in ZUSTAND_OPS:
+            return None, f"Kachel {i}, Zustand {n}: ungültige Bedingung"
+        for feld in ("wert", "text", "symbol"):
+            if not isinstance(r.get(feld, ""), str):
+                return None, f"Kachel {i}, Zustand {n}: „{feld}“ muss Text sein"
+        f = r.get("farbe", -1)
+        if not ist_int(f) or not -1 <= f <= 0xFFFFFF:
+            return None, f"Kachel {i}, Zustand {n}: „farbe“ muss -1 oder 0xRRGGBB sein"
+    if "trend" in opt:
+        t = opt["trend"]
+        if not isinstance(t, dict) or t.get("stunden", 0) not in TREND_STUNDEN:
+            return None, f"Kachel {i}: Trend muss 0, 1, 6, 24 oder 168 Stunden sein"
+    if typ == "kalender" or "kalender" in opt:
+        kal = opt.get("kalender") or {}
+        inst = kal.get("instanz", 0) if isinstance(kal, dict) else 0
+        if typ == "kalender" and not any(k["id"] == inst for k in KALENDER):
+            return None, f"Kachel {i}: Kalender-Instanz {inst} fehlt"
+        if not isinstance(kal, dict):
+            return None, f"Kachel {i}: „kalender“ muss ein Objekt sein"
+        tage, anzahl = kal.get("tage", 7), kal.get("max", 6)
+        if not ist_int(tage) or not ist_int(anzahl) or not 1 <= tage <= 31 or not 1 <= anzahl <= 20:
+            return None, f"Kachel {i}: Kalender: Tage 1–31, Termine 1–20"
+    if "energie" in opt:
+        e = opt["energie"]
+        if not isinstance(e, dict) or not isinstance(e.get("quellen", []), list):
+            return None, f"Kachel {i}: „energie“ ungültig"
+        for q in e.get("quellen", []):
+            v = q.get("variable", 0) if isinstance(q, dict) else None
+            if not ist_int(v) or v < 0:
+                return None, f"Kachel {i}: Energie-Quelle ungültig"
+            if v > 0 and v not in NACH_ID:
+                warnungen.append(f"Kachel {i}: Variable #{v} der Rolle „{q.get('rolle')}“ fehlt")
+    return opt, None
+
+
 def pruefen(daten):
-    """Gibt (normalisierte Daten, None) oder (None, Fehlertext) zurueck."""
+    """Gibt (normalisierte Daten, None, warnungen) oder (None, Fehlertext, warnungen) zurueck."""
+    w = []
+    neu, fehler = pruefen_intern(daten, w)
+    return neu, fehler, w
+
+
+def pruefen_intern(daten, warnungen):
     if not isinstance(daten, dict):
         return None, "Ungültige Daten"
     seiten, kacheln = daten.get("seiten"), daten.get("kacheln")
@@ -585,6 +733,16 @@ def pruefen(daten):
             if not ist_zahl(v):
                 return None, f"Kachel {i}: „{feld}“ muss eine Zahl sein"
             n[feld] = v
+        opt, fehler = optionen_pruefen(i, k.get("optionen"), typ, warnungen)
+        if fehler:
+            return None, fehler
+        n["optionen"] = opt
+        name = f"Kachel {i}" + (f" („{n['text']}“)" if n["text"] else "")
+        for feld, wort in (("variable", "Variable"), ("skript", "Skript")):
+            if n[feld] > 0 and n[feld] not in NACH_ID:
+                warnungen.append(f"{name}: {wort} #{n[feld]} fehlt")
+        if typ not in OHNE_VARIABLE and n["variable"] == 0:
+            warnungen.append(f"{name}: keine Variable zugeordnet")
         for xx in range(x, x + b):
             for yy in range(y, y + h):
                 if (s, xx, yy) in belegt:
@@ -593,6 +751,186 @@ def pruefen(daten):
                 belegt[(s, xx, yy)] = i
         neue_kacheln.append(n)
     return {"seiten": neue_seiten, "kacheln": neue_kacheln}, None
+
+
+# ---------------------------------------------------------------------------
+# Trend (api=verlauf) und Vorschau-Pakete (api=vorschau)
+# ---------------------------------------------------------------------------
+
+
+def verlauf(o, stunden):
+    """48 Punkte 0–1000 wie im Modul (hier erzeugt): ({p, min, max}, None) oder (None, Fehler)."""
+    if o["objekt"] != "variable" or o["vtyp"] == 3:
+        return None, "Variable ist kein Zahlen- oder Bool-Wert"
+    if o["raum"] in NICHT_ARCHIVIERT:
+        return None, "Variable wird nicht archiviert"
+    rnd = random.Random(o["id"] * 1000 + stunden)
+    jetzt = (1.0 if o["_wert"] else 0.0) if o["vtyp"] == 0 else float(o["_wert"])
+    stunde_jetzt = datetime.now().hour + datetime.now().minute / 60
+    werte = []
+    phase = rnd.uniform(0, 2 * math.pi)
+    for i in range(48):
+        t = i / 47                                   # 0 = Beginn, 1 = jetzt
+        uhr = (stunde_jetzt - stunden * (1 - t)) % 24
+        if o["vtyp"] == 0:
+            v = 1.0 if rnd.random() < 0.35 else 0.0
+        elif o["profil"] == "~Watt" and "PV" in o["name"]:
+            v = max(0.0, math.sin(math.pi * (uhr - 6) / 14)) * 4200 if 6 <= uhr <= 20 else 0.0
+        elif o["profil"] == "~Watt":
+            v = max(0.0, jetzt * (0.6 + 0.5 * math.sin(2 * math.pi * uhr / 24 + phase)) + rnd.uniform(-60, 60))
+        else:
+            amp = max(abs(jetzt) * 0.08, 1.5)
+            v = jetzt + amp * math.sin(2 * math.pi * (uhr - 15) / 24) + rnd.uniform(-0.15, 0.15) * amp
+        werte.append(v)
+    werte[-1] = jetzt
+    mn, mx = min(werte), max(werte)
+    p = [500] * 48 if mx - mn < 1e-9 else [int(round((v - mn) / (mx - mn) * 1000)) for v in werte]
+    fmt = (lambda z: formatieren(o["profil"], int(z))) if o["vtyp"] in (0, 1) else (lambda z: formatieren(o["profil"], z))
+    return {"p": p, "min": fmt(mn), "max": fmt(mx)}, None
+
+
+def tagesbeginn():
+    return int(time.mktime(datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timetuple()))
+
+
+def quellen_werte(e):
+    """Rolle -> aktueller Wert in Basiseinheit (W, Wh, l, %) aus den Beispielvariablen."""
+    werte = {}
+    for q in e.get("quellen") or []:
+        if not isinstance(q, dict):
+            continue
+        o = NACH_ID.get(q.get("variable"))
+        if not o or o["objekt"] != "variable" or o["vtyp"] == 3:
+            continue
+        f = q.get("faktor") if ist_zahl(q.get("faktor")) else 1
+        w = float(o["_wert"]) * f
+        werte[q.get("rolle")] = -w if q.get("umkehren") else w
+    return werte
+
+
+def energie_paket(modus, w):
+    p = {"v": 1, "ts": int(time.time())}
+    if modus == "tag":
+        beispiel = {"pv": 23400, "bezug": 8200, "einsp": 15100, "laden": 3100, "entl": 2400,
+                    "haus": 14800, "gas": 12300, "wasser": 412}
+        rollen = {"pv": ("pv",), "bezug": ("netz", "netz_bezug"), "einsp": ("netz", "netz_einsp"),
+                  "laden": ("akku", "akku_laden"), "entl": ("akku", "akku_entladen"), "haus": ("haus",),
+                  "gas": ("gas",), "wasser": ("wasser",)}
+        for feld, r in rollen.items():
+            if any(x in w for x in r):
+                p[feld] = beispiel[feld]
+        if "haus" not in p and ("pv" in p or "bezug" in p):
+            p["haus"] = max(0, p.get("bezug", 0) + p.get("pv", 0) + p.get("entl", 0) - p.get("einsp", 0) - p.get("laden", 0))
+        pv_direkt = max(0, p.get("pv", 0) - p.get("einsp", 0) - p.get("laden", 0))
+        p["r"] = [p.get("bezug", 0), pv_direkt, p.get("entl", 0)]
+        if p.get("haus"):
+            p["co2"] = min(100, round((pv_direkt + p.get("entl", 0)) / p["haus"] * 100))
+        return p
+    for rolle, feld in (("pv", "pv"), ("netz", "netz"), ("akku", "akku"), ("akku_soc", "soc"),
+                        ("haus", "haus"), ("gas", "gas"), ("wasser", "wasser")):
+        if rolle in w:
+            p[feld] = int(round(w[rolle]))
+    if "haus" not in p and any(x in p for x in ("pv", "netz", "akku")):
+        p["haus"] = max(0, p.get("netz", 0) + p.get("pv", 0) + p.get("akku", 0))
+    netz, pv, akku = p.get("netz", 0), p.get("pv", 0), p.get("akku", 0)
+    pv_direkt = max(0, pv - max(0, -netz) - max(0, -akku))
+    p["r"] = [max(0, netz), pv_direkt, max(0, akku)]
+    if p.get("haus"):
+        p["co2"] = min(100, round((pv_direkt + max(0, akku)) / p["haus"] * 100))
+    return p
+
+
+def balken_paket(ansicht, w):
+    n = datetime.now().hour + 1
+    if n < 9:   # frueh am Tag waere die Vorschau fast leer: Beispiel = ganzer Tag
+        n = 24
+    p = {"v": 1, "t0": tagesbeginn(), "n": n}
+    if ansicht == "einfach":
+        gas = "gas" in w or "wasser" not in w
+        reihe = []
+        for h in range(n):
+            if gas:
+                v = 120 + 700 * math.exp(-((h - 6.5) ** 2) / 3) + 500 * math.exp(-((h - 18) ** 2) / 4)
+            else:
+                v = 4 + 60 * math.exp(-((h - 7) ** 2) / 1.5) + 45 * math.exp(-((h - 19.5) ** 2) / 2)
+            reihe.append(int(round(v)))
+        p["w"], p["sum"] = reihe, sum(reihe)
+        return p
+    reihen = {k: [] for k in ("bezug", "pv", "entl", "einsp", "laden")}
+    for h in range(n):
+        haus = 300 + 900 * math.exp(-((h - 7) ** 2) / 2) + 700 * math.exp(-((h - 12.5) ** 2) / 3) \
+            + 1400 * math.exp(-((h - 19) ** 2) / 4)
+        pv = max(0.0, math.sin(math.pi * (h - 6) / 14)) * 3600 if 6 <= h <= 20 else 0.0
+        laden = min(max(0.0, pv - haus), 1800) if 9 <= h <= 15 else 0.0
+        entl = min(haus, 900) if (h >= 19 or h <= 1) else 0.0
+        einsp = max(0.0, pv - haus - laden)
+        bezug = max(0.0, haus - min(pv, haus) - entl)
+        for k, v in (("bezug", bezug), ("pv", min(pv, haus)), ("entl", entl), ("einsp", einsp), ("laden", laden)):
+            reihen[k].append(int(round(v)))
+    rollen = {"bezug": ("netz", "netz_bezug"), "pv": ("pv",), "entl": ("akku", "akku_entladen"),
+              "einsp": ("netz", "netz_einsp"), "laden": ("akku", "akku_laden")}
+    summe = 0
+    for k, r in rollen.items():
+        if any(x in w for x in r):
+            p[k] = reihen[k]
+            if k in ("bezug", "pv", "entl"):
+                summe += sum(reihen[k])
+    p["sum"] = summe
+    return p
+
+
+def kalender_paket(kal):
+    inst = kal.get("instanz", 0)
+    if not any(k["id"] == inst for k in KALENDER):
+        return None, f"Kalender-Instanz {inst} fehlt"
+    tage = max(1, min(31, int(kal.get("tage", 7) or 7)))
+    anzahl = max(1, min(20, int(kal.get("max", 6) or 6)))
+    t0 = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    ts = lambda d: int(time.mktime(d.timetuple()))
+    beispiele = [  # (Tag, Start h:m oder None = ganztaegig, Dauer min, Titel, Ort, Farbe)
+        (0, (7, 30), 30, "Frühstück mit Oma", "", -1),
+        (0, (15, 0), 60, "Zahnarzt", "Praxis Dr. M.", 0x3498DB),
+        (0, (19, 30), 90, "Training", "Sporthalle", 0x2ECC71),
+        (1, None, 0, "Müllabfuhr Gelb", "", 0xF1C40F),
+        (1, (18, 30), 90, "Elternabend", "Grundschule", -1),
+        (2, (9, 0), 60, "Handwerker Heizung", "", 0xE67E22),
+        (3, None, 0, "Geburtstag Lea", "", 0xE74C3C),
+        (5, (10, 0), 120, "Flohmarkt", "Marktplatz", -1),
+        (9, (8, 0), 30, "Auto Werkstatt", "Autohaus", -1),
+    ]
+    jetzt = time.time()
+    termine = []
+    for tag, beginn, dauer, titel, ort, farbe in beispiele:
+        d = t0 + timedelta(days=tag)
+        if beginn is None:
+            s, e, g = ts(d), ts(d + timedelta(days=1)), True
+        else:
+            start = d.replace(hour=beginn[0], minute=beginn[1])
+            s, e, g = ts(start), ts(start + timedelta(minutes=dauer)), False
+        if e <= jetzt or s >= ts(t0 + timedelta(days=tage)):
+            continue
+        termine.append({"s": s, "e": e, "g": g, "ti": titel, "o": ort, "f": farbe})
+    termine.sort(key=lambda t: (t["s"] > jetzt, t["s"]))
+    return {"v": 1, "ts": int(jetzt), "t": termine[:anzahl]}, None
+
+
+def vorschau(k):
+    if not isinstance(k, dict):
+        return None, "Ungültige Kachel"
+    typ, opt = k.get("typ"), k.get("optionen") or {}
+    if not isinstance(opt, dict):
+        return None, "„optionen“ muss ein Objekt sein"
+    if typ in ("energie", "balken"):
+        e = opt.get("energie") or {}
+        w = quellen_werte(e)
+        if not w:
+            return None, "Keine Quellen zugeordnet"
+        if typ == "energie":
+            return energie_paket(e.get("modus", "leistung"), w), None
+        return balken_paket(e.get("ansicht", "strom"), w), None
+    if typ == "kalender":
+        return kalender_paket(opt.get("kalender") or {})
+    return None, f"Keine Vorschau für Typ „{typ}“"
 
 
 # ---------------------------------------------------------------------------
@@ -675,6 +1013,17 @@ class Handler(BaseHTTPRequestHandler):
             if methode != "POST":
                 return self.fehler(405, "speichern nur per POST")
             return self.speichern()
+        if api == "vorschau":
+            if methode != "POST":
+                return self.fehler(405, "vorschau nur per POST")
+            daten, fehler = self.json_lesen()
+            if fehler:
+                return self.senden(400, {"ok": False, "fehler": fehler})
+            with SPERRE:
+                paket, fehler = vorschau(daten)
+            if fehler:
+                return self.senden(200, {"ok": False, "fehler": fehler})
+            return self.senden(200, {"ok": True, "paket": paket})
         if methode != "GET":
             return self.fehler(405, "Methode nicht erlaubt")
         if api == "laden":
@@ -693,7 +1042,21 @@ class Handler(BaseHTTPRequestHandler):
                     e.update(wert_daten(o))
                     objekte.append(e)
                 raeume = sorted({o["raum"] for o in OBJEKTE if o["raum"]}, key=str.casefold)
-            return self.senden(200, {"raeume": raeume, "objekte": objekte})
+            return self.senden(200, {"raeume": raeume, "kategorien": KATEGORIEN, "kalender": KALENDER,
+                                     "objekte": objekte})
+        if api == "verlauf":
+            vid = q.get("id", [""])[0]
+            stunden = q.get("stunden", ["24"])[0]
+            if not vid.isdigit() or not stunden.isdigit() or int(stunden) not in TREND_STUNDEN - {0}:
+                return self.fehler(400, "id und stunden (1, 6, 24, 168) erforderlich")
+            o = NACH_ID.get(int(vid))
+            if not o:
+                return self.senden(200, {"ok": False, "fehler": f"Variable #{vid} fehlt"})
+            with SPERRE:
+                d, fehler = verlauf(o, int(stunden))
+            if fehler:
+                return self.senden(200, {"ok": False, "fehler": fehler})
+            return self.senden(200, {"ok": True, **d})
         if api == "werte":
             ids = []
             for teil in ",".join(q.get("ids", [""])).split(","):
@@ -721,18 +1084,23 @@ class Handler(BaseHTTPRequestHandler):
         with open(ziel, "rb") as f:
             self.senden(200, f.read(), ctype)
 
-    def speichern(self):
+    def json_lesen(self):
         try:
             laenge = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             laenge = 0
         if laenge <= 0 or laenge > 2_000_000:
-            return self.senden(400, {"ok": False, "fehler": "Leere oder zu große Anfrage"})
+            return None, "Leere oder zu große Anfrage"
         try:
-            daten = json.loads(self.rfile.read(laenge).decode("utf-8"))
+            return json.loads(self.rfile.read(laenge).decode("utf-8")), None
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
-            return self.senden(400, {"ok": False, "fehler": f"Kein gültiges JSON: {e}"})
-        neu, fehler = pruefen(daten)
+            return None, f"Kein gültiges JSON: {e}"
+
+    def speichern(self):
+        daten, fehler = self.json_lesen()
+        if fehler:
+            return self.senden(400, {"ok": False, "fehler": fehler})
+        neu, fehler, warnungen = pruefen(daten)
         if fehler:
             print(f"     speichern abgelehnt: {fehler}", flush=True)
             return self.senden(200, {"ok": False, "fehler": fehler})
@@ -743,7 +1111,9 @@ class Handler(BaseHTTPRequestHandler):
         print("     seiten: " + kompakt(neu["seiten"]), flush=True)
         for k in neu["kacheln"]:
             print("     " + kompakt(k), flush=True)
-        self.senden(200, {"ok": True})
+        for w in warnungen:
+            print("     Warnung: " + w, flush=True)
+        self.senden(200, {"ok": True, "warnungen": warnungen})
 
 
 def main():

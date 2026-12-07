@@ -1,0 +1,60 @@
+{
+    "elements": [
+        {
+            "type": "Label",
+            "caption": "Geheime iCal-Adresse des Kalenders (Google: Kalendereinstellungen › „Privatadresse im iCal-Format“). webcal:// wird als https:// abgerufen. Die Adresse wirkt wie ein Passwort und erscheint nie im Debug oder in Meldungen."
+        },
+        {
+            "type": "PasswordTextBox",
+            "name": "Adresse",
+            "caption": "iCal-Adresse",
+            "width": "600px"
+        },
+        {
+            "type": "SelectColor",
+            "name": "Farbe",
+            "caption": "Kalenderfarbe (Farbpunkt am Display)",
+            "allowTransparent": true
+        },
+        {
+            "type": "NumberSpinner",
+            "name": "Intervall",
+            "caption": "Abruf alle",
+            "suffix": "min",
+            "minimum": 5,
+            "maximum": 1440
+        },
+        {
+            "type": "NumberSpinner",
+            "name": "TageVoraus",
+            "caption": "Termine im Voraus",
+            "suffix": "Tage",
+            "minimum": 1,
+            "maximum": 62
+        }
+    ],
+    "actions": [
+        {
+            "type": "Button",
+            "caption": "Jetzt abrufen",
+            "onClick": "echo KAL_Abrufen($id) ? 'Abruf erfolgreich.' : 'Abruf fehlgeschlagen (Status und Meldungen prüfen).';"
+        },
+        {
+            "type": "Button",
+            "caption": "Nächste Termine anzeigen",
+            "onClick": "$l = json_decode(KAL_Termine($id, 7, 20), true); $t = ''; foreach ($l as $e) { $t .= date('d.m. H:i', $e['s']) . ($e['g'] ? ' (ganztägig)' : '') . '  ' . $e['ti'] . \"\\n\"; } echo $t === '' ? 'Keine Termine in den nächsten 7 Tagen.' : $t;"
+        }
+    ],
+    "status": [
+        {
+            "code": 201,
+            "icon": "error",
+            "caption": "Abruf fehlgeschlagen (Adresse, Netzwerk oder HTTP-Fehler, siehe Meldungen/Debug)"
+        },
+        {
+            "code": 202,
+            "icon": "error",
+            "caption": "Die Adresse liefert keinen iCal-Kalender"
+        }
+    ]
+}

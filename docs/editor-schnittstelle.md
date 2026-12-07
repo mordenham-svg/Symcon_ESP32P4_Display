@@ -65,7 +65,7 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
   Standardzoom: min(520 / `hoehe`, 760 / `breite`) – Seite höchstens ca. 520 px hoch und 760 px breit
   (5 Zoll ≈ 41 %, 4 Zoll ≈ 72 %, 1280 × 800 quer ≈ 59 %); der Zoom wird je Typ und Ausrichtung gemerkt.
   Kopfanzeige im Editor z. B. „10,1 Zoll · 1280 × 800 quer“.
-- `typ` (Kachel): `schalter` | `taster` | `dimmer` | `anzeige`
+- `typ` (Kachel): `schalter` | `taster` | `dimmer` | `anzeige`, ab „Kacheln 2“ auch `frei` | `energie` | `balken` | `kalender` (plus Feld `optionen`, siehe unten)
 - `farbe`, `farbe_aktiv`: Ganzzahl `0xRRGGBB`, `-1` = Standard (Kachel `#2a3038`, aktiv `#f2b33d`)
 - Grenzen: 1–16 Seiten, Raster je Seite 2–8 Spalten × 2–8 Zeilen, Kachel muss ganz im Raster liegen, Kacheln einer Seite dürfen sich nicht überlappen, höchstens 512 Kacheln.
 - Im Symcon-Modul stehen die Kacheln weiter in der Listen-Eigenschaft `Kacheln` mit den Spalten
@@ -145,9 +145,51 @@ Schriften für die Vorschau: `ESP32P4Display/editor/schriften/Montserrat-Medium.
 - Farben: Kachel `farbe` (Standard `#2a3038`); **aktiv** (Hintergrund `farbe_aktiv`, Standard `#f2b33d`), wenn Wert `an` und typ `schalter` oder `dimmer`. Textfarbe: `#1a1a1a`, wenn (R·299+G·587+B·114)/1000 > 150, sonst `#e8eaed`
 - Symbol: wenn `an` und `symbol_aktiv` gesetzt → `symbol_aktiv`, sonst `symbol` (ist nur `symbol_aktiv` gesetzt, dieses)
 
+## Etappe „Kacheln 2“ im Editor (verbindlich: [schnittstelle-kacheln-2.md](schnittstelle-kacheln-2.md))
+
+Zusätzliche Adressen: `GET <hook>?api=verlauf&id=<ID>&stunden=1|6|24|168` (Trend), `POST <hook>?api=vorschau`
+(Body = eine Kachel im Editorformat, Antwort `{"ok":true,"paket":{…}}`). `api=bibliothek` liefert zusätzlich
+`kategorien` (`id`, `name`, `pfad`, `eltern`), je Objekt `kat` (IDs aller Kategorien darüber) und `kalender`
+(`id`, `name`). `api=speichern` kann `"warnungen": ["…"]` zurückgeben (fehlende Variable/Skript/Quelle = nur Warnung).
+
+Datenformat: `typ` zusätzlich `frei` | `energie` | `balken` | `kalender`; jede Kachel hat `optionen` (Objekt, fehlt = `{}`;
+ein JSON-Text wird beim Laden ebenfalls akzeptiert). Felder: `zeile2` (≤ 47), `zustaende` (≤ 8 Regeln
+`{op, wert, text, farbe, symbol}`), `trend.stunden` (0/1/6/24/168), `energie` (Block wie energie-kacheln.md 3.1:
+`modus`, `umschalten`, `schwelle_w`, `ansicht`, `quellen[]` mit `rolle, variable, art, einheit, faktor, umkehren, farbe, name`),
+`kalender` (`instanz`, `tage` 1–31, `max` 1–20). Beim Speichern lässt der Editor leere `zeile2`, leere `zustaende` und
+`trend.stunden = 0` weg; unbekannte Felder bleiben erhalten.
+
+Bedienung:
+- **Spalte „Freie Kacheln“** (links, einklappbar): Vorlagen Freie Kachel, Taster mit Skript, Anzeige mit Zuständen,
+  Trend-Kachel (2 × 1), Energiefluss (2 × 2), Stundenbalken Strom (2 × 1), Balken Gas/Wasser (2 × 1), Kalender (2 × 1).
+  Ziehen auf eine Seite oder anklicken (gewähltes leeres Feld bzw. erstes freies Feld; passt die Größe nicht, Mindestgröße bzw. 1 × 1).
+- **Einstellungsfeld**: Typ-Auswahl mit 8 Typen; **Zeile 2**; Variable bei `frei` optional, bei `energie`/`balken`/`kalender`
+  ausgeblendet; Skript bei `taster` und `frei`. Abschnitt **Zustände**: Regelliste (Bedingung, Wert, Text mit `{wert}`,
+  Farbe, Symbol), hinzufügen (vor eine „immer“-Regel), löschen, ↑/↓, höchstens 8; die aktuell greifende Regel ist
+  markiert („gilt jetzt“). Abschnitt **Trend**: aus/1 h/6 h/24 h/1 Woche, Hinweis bei fehlender/Text-Variable oder
+  Fehler aus `api=verlauf` („nicht archiviert“). Abschnitt **Energie** (`energie`, `balken`): Modus Leistung/Tag,
+  „Antippen wechselt Modus“, Schwelle W bzw. Ansicht Strom/Einfach; Rollenliste je Typ mit Variablenauswahl (Suche,
+  Rollen-Suchwörter zuerst, nur Integer/Float) und **Ziehen einer Variable aus der Bibliothek auf die Rolle**; Einheit
+  (aus Profil/Wert vorbelegt, Faktor und `art` daraus), umkehren, Farbe (Standard der Rolle), Name. Abschnitt
+  **Kalender**: Instanz aus `bibliothek.kalender`, Tage, Termine. Auch auf das Variablenfeld kann eine Variable gezogen werden.
+- **Kategorie-Filter** der Bibliothek: alle Kategorien eingerückt nach `pfad` mit Objektanzahl; gewählt = Objekte, deren
+  `kat` die ID enthält (also inkl. Unterkategorien). Ohne `kategorien` bleibt der alte Raum-Filter.
+- **Vorschau**: Zustandsregeln wie im Modul (erste passende; Text/Farbe/Symbol ersetzen), Zeile 2 klein unter der
+  Beschriftung, `frei` ohne Variable ohne Wert, Trendlinie im unteren Drittel (Textfarbe 60 %, leichte Füllung; Abruf
+  alle 5 min). `energie` (Kreise im 3 × 3-Raster, Haus mit Ring, laufende Punkte im Modus Leistung), `balken`
+  (24 Stunden gestapelt/einfach, Plakette) und `kalender` (1 × 1 nächster Termin, sonst Liste mit „Heute/Morgen/Mi 10.12.“)
+  mit echten Daten aus `api=vorschau` (alle 60 s neu); ohne Quellen oder bei Fehler Beispieldaten mit Marke „Beispiel“.
+- **Mindestgrößen** `energie` 2 × 2, `balken` 2 × 1, `kalender` 1 × 1: gelb gestrichelter Rahmen und Hinweis, Speichern bleibt möglich.
+- **Warnungen** aus `speichern`: gelbe Meldung, Liste im Einstellungsfeld (ohne Auswahl) und bei der betroffenen Kachel.
+
 ## Testserver
 
 `python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW] [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]`
 liefert `display`/`ausrichtung` wie das Modul. Ohne `--quer`/`--hoch` gilt die Standard-Ausrichtung des Typs;
 quer gibt es ein eigenes Beispiel-Layout (Raster 4 × 3, 5 × 3, 4 × 2), `lcd4b` hat ein eigenes, sonst das 5-Zoll-Layout.
 `--quer`/`--hoch` sind bei `lcd4b` nicht erlaubt.
+Alle Beispiel-Layouts haben zusätzlich die Seite „Energie & Termine“ (energie 2 × 2, balken 2 × 1, kalender 2 × 1,
+`frei` mit Außentemperatur, Zuständen und 24-h-Trend, `frei` ohne Variable). Der Testserver bildet `kategorien`/`kat`
+(Baum aus den Pfaden, plus leere Kategorie „Haus / Archiv“), `kalender` (Familie #23456, Müllabfuhr #23461),
+`verlauf` (erzeugte Kurven; Räume Hobbyraum/Vorratsraum gelten als nicht archiviert) und `vorschau` (Pakete aus den
+Werten der zugeordneten Quellen bzw. Beispieltermine) nach; `speichern` prüft `optionen` und liefert `warnungen`.

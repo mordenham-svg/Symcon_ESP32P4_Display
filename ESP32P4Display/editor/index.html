@@ -29,6 +29,16 @@
     <button id="btnSpeichern" class="knopf knopf-primaer" disabled>Speichern &amp; senden</button>
   </header>
 
+  <!-- Freie Kacheln (Vorlagen ohne Symcon-Objekt) -->
+  <aside id="vorlagen" class="vorlagen">
+    <div class="vorlagen-kopf">
+      <span class="vorlagen-titel">Freie Kacheln</span>
+      <button id="btnVorlagenKlappe" class="knopf knopf-icon knopf-flach" title="Spalte ein-/ausklappen">&#x25C2;</button>
+    </div>
+    <div id="vorlagenListe" class="vorlagen-liste"></div>
+    <p class="vorlagen-hinweis">Auf eine Seite ziehen oder anklicken, dann rechts mit Text, Farbe, Zuständen, Trend oder Quellen füllen.</p>
+  </aside>
+
   <!-- Seiten -->
   <main id="seitenBereich" class="seiten-bereich">
     <div id="seiten" class="seiten"></div>
@@ -61,7 +71,7 @@
     <div class="bib-rumpf">
       <nav class="bib-filter">
         <div id="bibArten" class="bib-arten"></div>
-        <label class="feld-label" for="bibRaum">Raum</label>
+        <label id="bibRaumLabel" class="feld-label" for="bibRaum">Kategorie</label>
         <select id="bibRaum"></select>
       </nav>
       <div id="bibListe" class="bib-liste"></div>

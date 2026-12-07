@@ -166,13 +166,17 @@
                       { "caption": "Schalter", "value": "schalter" },
                       { "caption": "Anzeige", "value": "anzeige" },
                       { "caption": "Taster/Skript", "value": "taster" },
-                      { "caption": "Dimmer/Wert", "value": "dimmer" }
+                      { "caption": "Dimmer/Wert", "value": "dimmer" },
+                      { "caption": "Frei (Text/Skript)", "value": "frei" },
+                      { "caption": "Energiefluss", "value": "energie" },
+                      { "caption": "Stundenbalken", "value": "balken" },
+                      { "caption": "Kalender", "value": "kalender" }
                   ] } },
                 { "caption": "Beschriftung", "name": "Text", "width": "160px", "add": "",
                   "edit": { "type": "ValidationTextBox" } },
                 { "caption": "Variable", "name": "Variable", "width": "200px", "add": 0,
                   "edit": { "type": "SelectVariable" } },
-                { "caption": "Skript (Taster)", "name": "Skript", "width": "200px", "add": 0,
+                { "caption": "Skript (Taster/Frei)", "name": "Skript", "width": "200px", "add": 0,
                   "edit": { "type": "SelectScript" } },
                 { "caption": "Symbol", "name": "Symbol", "width": "120px", "add": "",
                   "edit": { "type": "SelectIcon" } },
@@ -185,7 +189,9 @@
                 { "caption": "Min", "name": "Min", "width": "70px", "add": 0,
                   "edit": { "type": "NumberSpinner", "digits": 1 } },
                 { "caption": "Max", "name": "Max", "width": "70px", "add": 100,
-                  "edit": { "type": "NumberSpinner", "digits": 1 } }
+                  "edit": { "type": "NumberSpinner", "digits": 1 } },
+                { "caption": "Optionen (im Editor)", "name": "Optionen", "width": "90px", "add": "",
+                  "edit": { "type": "ValidationTextBox" } }
             ]
         }
     ],
