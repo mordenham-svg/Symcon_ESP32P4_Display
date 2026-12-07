@@ -2,6 +2,28 @@
     "elements": [
         {
             "type": "ExpansionPanel",
+            "caption": "Editor",
+            "expanded": true,
+            "items": [
+                {
+                    "type": "Label",
+                    "caption": "Seiten und Kacheln per Drag-and-drop im Browser bearbeiten (nur aus dem Heimnetz erreichbar). Speichern im Editor überschreibt die Listen unten und sendet sofort an das Display. Ohne Passwort kann jeder im Heimnetz das Layout ändern; mit Passwort lautet der Benutzername „admin“. Ein geändertes Passwort gilt erst nach „Änderungen übernehmen“."
+                },
+                {
+                    "type": "PasswordTextBox",
+                    "name": "EditorPasswort",
+                    "caption": "Editor-Passwort (leer = keins)"
+                },
+                {
+                    "type": "Button",
+                    "caption": "Editor öffnen",
+                    "link": true,
+                    "onClick": "echo P4D_EditorAdresse($id);"
+                }
+            ]
+        },
+        {
+            "type": "ExpansionPanel",
             "caption": "Verbindung",
             "expanded": true,
             "items": [

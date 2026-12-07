@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wanddisplay-Editor</title>
+<link rel="stylesheet" href="?datei=editor.css">
+</head>
+<body>
+<div id="app" class="app">
+
+  <!-- Kopfleiste -->
+  <header class="kopf">
+    <div class="kopf-titel">
+      <div id="instanzName" class="kopf-name">Wanddisplay</div>
+      <div id="instanzTopic" class="kopf-topic"></div>
+    </div>
+    <div class="kopf-gruppe">
+      <button id="btnRueck" class="knopf knopf-icon" title="Rückgängig (Strg+Z)" disabled>&#x21B6;</button>
+      <button id="btnVor" class="knopf knopf-icon" title="Wiederholen (Strg+Y)" disabled>&#x21B7;</button>
+    </div>
+    <div class="kopf-gruppe zoom">
+      <button id="btnZoomMinus" class="knopf knopf-icon" title="Verkleinern">&minus;</button>
+      <button id="zoomWert" class="knopf zoom-wert" title="Standardgröße">41 %</button>
+      <button id="btnZoomPlus" class="knopf knopf-icon" title="Vergrößern">+</button>
+    </div>
+    <div class="kopf-platz"></div>
+    <div id="status" class="status" role="status">Wird geladen …</div>
+    <button id="btnSpeichern" class="knopf knopf-primaer" disabled>Speichern &amp; senden</button>
+  </header>
+
+  <!-- Seiten -->
+  <main id="seitenBereich" class="seiten-bereich">
+    <div id="seiten" class="seiten"></div>
+  </main>
+
+  <!-- Einstellungen -->
+  <aside id="einstellungen" class="einstellungen">
+    <div class="einst-kopf">
+      <span id="einstTitel">Einstellungen</span>
+      <button id="btnEinstZu" class="knopf knopf-icon nur-schmal" title="Schließen">&times;</button>
+    </div>
+    <div id="einstInhalt" class="einst-inhalt"></div>
+  </aside>
+
+  <!-- Bibliothek -->
+  <section id="bibliothek" class="bibliothek">
+    <div id="bibGriff" class="bib-griff" title="Höhe ändern"></div>
+    <div class="bib-kopf">
+      <button id="btnBibKlappe" class="knopf knopf-icon knopf-flach" title="Ein-/Ausklappen">&#x25BE;</button>
+      <span class="bib-titel">Bibliothek</span>
+      <div class="suchfeld">
+        <input id="bibSuche" type="search" placeholder="Suchen (Name, Pfad, ID) – „/“" autocomplete="off" spellcheck="false">
+      </div>
+      <label class="schalter-feld"><input id="bibPlatzierte" type="checkbox"> Platzierte ausblenden</label>
+      <div class="segment" id="bibAnsicht">
+        <button data-ansicht="passend" class="aktiv">Passend</button>
+        <button data-ansicht="liste">Liste</button>
+      </div>
+    </div>
+    <div class="bib-rumpf">
+      <nav class="bib-filter">
+        <div id="bibArten" class="bib-arten"></div>
+        <label class="feld-label" for="bibRaum">Raum</label>
+        <select id="bibRaum"></select>
+      </nav>
+      <div id="bibListe" class="bib-liste"></div>
+    </div>
+  </section>
+</div>
+
+<!-- Symbol-Auswahl -->
+<div id="symbolDialog" class="dialog-hinter" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="symbolTitel">
+    <div class="dialog-kopf">
+      <span id="symbolTitel">Symbol wählen</span>
+      <button id="symbolZu" class="knopf knopf-icon knopf-flach" title="Schließen">&times;</button>
+    </div>
+    <div class="dialog-suche">
+      <input id="symbolSuche" type="search" placeholder="Symbol suchen (englisch, z. B. lightbulb, door, fire)" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="symbolRaster" class="symbol-raster"></div>
+    <div id="symbolInfo" class="dialog-fuss"></div>
+  </div>
+</div>
+
+<div id="meldung" class="meldung" hidden></div>
+<script src="?datei=editor.js"></script>
+</body>
+</html>

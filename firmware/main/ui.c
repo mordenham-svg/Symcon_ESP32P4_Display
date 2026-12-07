@@ -45,7 +45,7 @@ typedef struct {
     float min, max;
     int text_max;          /* groesste Schrift fuer die Beschriftung (px) */
     char sym[5], sym_an[5];/* Symbol normal / aktiv (UTF-8), leer = nicht gesetzt */
-    char text[40];
+    char text[96];          /* bis 47 Zeichen UTF-8 (Editor-Grenze) */
 } kachel_t;
 
 typedef struct {
@@ -271,7 +271,7 @@ static void dialog_oeffnen(int id)
     lv_obj_set_style_pad_all(p, 0, 0);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
 
-    char t[48];
+    char t[96];
     text_anpassen(t, sizeof(t), k->text);
     lv_obj_t *titel = lv_label_create(p);
     lv_label_set_text(titel, t);
@@ -439,7 +439,7 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     k->text_max = f.text_max;
 
     if (k->text[0]) {
-        char t[48];
+        char t[96];
         text_anpassen(t, sizeof(t), k->text);
         k->text_lbl = lv_label_create(o);
         lv_label_set_text(k->text_lbl, t);
@@ -681,7 +681,7 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_set_style_pad_ver(kopf, 10, 0);
         lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSED, NULL);
         lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSING, NULL);
-        char name[48], titel[64];
+        char name[96], titel[112];
         text_anpassen(name, sizeof(name), text(sj, "name"));
         if (anzahl > 1) {
             snprintf(titel, sizeof(titel), "%s  %d/%d", name, s + 1, anzahl);

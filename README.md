@@ -124,6 +124,20 @@ Ordner `ESP32P4Display/` (IP-Symcon 8).
 
 Änderungen an den Variablen gehen sofort ans Display. Das Modul legt außerdem die Variablen **Online** und **Anwesenheit** (Radar) an.
 
+### Editor (Drag & Drop)
+
+Statt Seiten und Kacheln in Listen einzutragen, lässt sich das Display grafisch einrichten:
+
+1. In der Instanz den Bereich **Editor** aufklappen, optional ein **Editor-Passwort** setzen (Benutzer `admin`) und übernehmen.
+2. **Editor öffnen** klicken; der Editor öffnet sich in einem neuen Browser-Tab.
+3. Seiten erscheinen nebeneinander in Originalgröße (720 × 1280, zoombar). Kacheln ziehen zum Verschieben (auch auf andere Seiten), an den Griffen ziehen zum Vergrößern, anklicken zum Bearbeiten.
+4. Unten die **Bibliothek**: alle Variablen und Skripte aus Symcon, nach Raum und Art gefiltert. Ein Eintrag wird per Ziehen oder Klick zur fertig vorbelegten Kachel.
+5. **Speichern & senden** (Strg+S) übernimmt das Layout in die Instanz und schickt es sofort ans Display. Rückgängig/Wiederholen mit Strg+Z/Strg+Y.
+
+Der Editor läuft als WebHook `/hook/p4display_<InstanzID>` auf dem Symcon-Port 3777 und ist **nur aus dem Heimnetz** (private IP-Adressen) erreichbar. Technische Details: [docs/editor-schnittstelle.md](docs/editor-schnittstelle.md).
+
+Zum Ausprobieren ohne Symcon: `python firmware/werkzeuge/editor_testserver.py`, dann http://localhost:8765/hook/p4display_12345 öffnen (Beispieldaten, Speichern wird nur geprüft).
+
 ### MQTT-Topics
 
 | Topic | Richtung | Inhalt |
