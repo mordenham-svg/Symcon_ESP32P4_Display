@@ -1,6 +1,6 @@
 # Konzept: Editor und Ausbau des Wanddisplays (nach dem Vorbild von Tessera)
 
-Stand: 7. Dezember 2026 · Status: Entwurf zur Abstimmung (ergänzt um Wetter, Energiefluss und Aufwand)
+Stand: 7. Dezember 2026 · Status: Entwurf zur Abstimmung (ergänzt um Wetter, Energiefluss, Aufwand und die Vorgaben vom 7.12.: alles im Symcon-Modul, bis ca. 50 Displays, nur Heimnetz, Stil der Symcon-Konsole)
 
 ## 1. Ziel
 
@@ -29,7 +29,7 @@ Was fehlt: Die Kacheln werden in einer langen Tabelle mit Spalte/Zeile/Breite/H�
 │                                                          │
 │  Wanddisplay-Instanz (je Display)                        │
 │   ├─ Eigenschaften: Seiten, Kacheln, Topic, …            │
-│   ├─ WebHook /hook/wanddisplay  ──►  Editor (HTML/JS)    │
+│   ├─ Konsolen-Formular (Editor A) + WebHook (Editor B)   │
 │   │     GET  /            Editor-Seite                   │
 │   │     GET  /api/layout  Seiten + Kacheln (JSON)        │
 │   │     POST /api/layout  speichern → ApplyChanges       │
@@ -45,15 +45,30 @@ Was fehlt: Die Kacheln werden in einer langen Tabelle mit Spalte/Zeile/Breite/H�
 
 Das Layout bleibt in den **bestehenden Eigenschaften** `Seiten` und `Kacheln`. Der Editor ist nur eine bequemere Oberfläche dafür; die Tabelle im Formular bleibt als Rückfallebene erhalten.
 
-## 4. Baustein 1 – Web-Editor im Symcon-Modul
+## 4. Baustein 1 – Editor im Symcon-Modul
 
-### 4.1 Aufruf
+### 4.1 Vorgaben und was die Symcon-Konsole kann
 
-- Das Modul registriert beim WebHook-Control einen Hook `/hook/wanddisplay`; die Instanz wird per Parameter gewählt (`?id=12345`), damit ein Hook alle Displays bedient.
-- Im Konfigurationsformular der Instanz ein Knopf **„Editor öffnen“** (öffnet die URL im Browser).
-- **Anmeldung:** WebHooks sind in Symcon nicht automatisch geschützt. Der Hook prüft daher HTTP-Basic-Auth gegen ein Passwort in der Instanz (oder gegen das Fernzugriffs-Kennwort von Symcon). Ohne Passwort nur aus dem lokalen Netz.
+**Vorgaben:** Alles läuft in einem Symcon-Modul und wird dort konfiguriert; Zugriff nur im Heimnetz über die Symcon-Konsole; Optik wie die Konsole.
 
-### 4.2 Bedienung
+**Grenze der Konsole:** Das Konfigurationsformular eines Moduls besteht aus festen Elementen (Listen, Baum, Auswahlfelder für Variable/Symbol/Farbe, Popup-Dialoge, Bild, Knöpfe …). Eigenes HTML/JavaScript und damit **Drag-and-drop lässt sich darin nicht einbauen**. Ein Knopf kann aber eine Adresse in einem neuen Browser-Tab öffnen (`link`-Parameter des Button-Elements).
+
+Daraus ergeben sich zwei Varianten, die sich kombinieren lassen:
+
+| | **A – Editor im Konsolen-Formular** | **B – Drag-and-drop-Seite aus dem Modul** |
+|---|---|---|
+| Wo | direkt im Formular der Display-Instanz | eigener Tab, geöffnet über „Editor öffnen“ im Formular; ausgeliefert vom Modul (WebHook auf Port 3777) |
+| Optik | automatisch wie die Konsole | nachgebaut im Stil der Konsole (Farben, Schrift, Abstände) |
+| Kacheln platzieren | Liste je Seite; Position/Größe über Felder oder Knöpfe (←→↑↓, größer/kleiner); Popup „Kachel bearbeiten“ | ziehen, Größe am Griff, Bibliothek wie Tessera |
+| Vorschau | Bild der Seite im Formular, vom Modul als Grafik erzeugt und nach jeder Änderung aktualisiert (Element *Image*; ob SVG direkt geht oder PNG nötig ist, ist zu prüfen) | live im Browser |
+| Variable/Symbol/Farbe | Symcon-eigene Auswahlfelder (`SelectVariable`, `SelectIcon`, `SelectColor`) | eigene Suche über den Objektbaum |
+| Aufwand | kleiner | größer |
+
+**Vorschlag:** Mit **A** beginnen – damit ist alles in der Konsole konfigurierbar und sieht aus wie Symcon. **B** als zweite Stufe für bequemes Drag-and-drop ergänzen; beide schreiben in dieselben Eigenschaften, man kann also jederzeit wechseln.
+
+**Zugriff:** nur im Heimnetz. Variante A läuft ohnehin in der Konsole (mit deren Anmeldung). Für Variante B prüft der WebHook die Absenderadresse (nur private Netze) und zusätzlich ein Passwort, weil WebHooks in Symcon nicht automatisch geschützt sind.
+
+### 4.2 Bedienung Variante B (Drag-and-drop)
 
 ```
 ┌──────────────┬───────────────────────────┬──────────────────┐
@@ -82,15 +97,25 @@ Das Layout bleibt in den **bestehenden Eigenschaften** `Seiten` und `Kacheln`. D
 - **Speichern & senden:** schreibt `Seiten`/`Kacheln` in die Instanz (`IPS_SetProperty` + `IPS_ApplyChanges`) und sendet die Konfiguration; das Display baut sofort neu auf.
 - Läuft auch auf dem Handy (eine Spalte, Eigenschaften als Bereich von unten).
 
-### 4.3 Technik
+### 4.3 Bedienung Variante A (Konsolen-Formular)
 
-- Reines HTML/CSS/JavaScript ohne Build-Werkzeuge, als Datei im Modul (`ESP32P4Display/editor/`), vom Hook ausgeliefert.
+- Oben: Anzeige-Einstellungen, Kopfzeile, Wetter-/Energiequelle (wie heute).
+- Je Seite ein aufklappbarer Bereich (*ExpansionPanel*) mit Name, Raster und **Vorschaubild** der Seite.
+- Darunter die Kachelliste der Seite (Typ, Text, Variable, Position, Größe). „Hinzufügen“ setzt die Kachel ins erste freie Feld; Knöpfe verschieben/vergrößern die markierte Kachel, Überlappungen werden abgewiesen.
+- „Bearbeiten“ öffnet ein Popup mit allen Einstellungen der Kachel (je nach Typ andere Felder).
+- „Speichern & senden“ = Übernehmen in der Konsole; das Display baut sofort neu auf.
+
+### 4.4 Technik
+
+- Variante A: `GetConfigurationForm()` baut das Formular dynamisch je Seite/Kacheltyp; Änderungen laufen über `onChange`/`onClick` in Modulfunktionen, die Vorschau wird mit `UpdateFormField` ausgetauscht.
+- Variante B: reines HTML/CSS/JavaScript ohne Build-Werkzeuge, als Datei im Modul (`ESP32P4Display/editor/`), vom Hook ausgeliefert.
+- Die Regeln für Größen und Darstellung stehen an einer Stelle im Modul und werden von Vorschau (A und B) gemeinsam genutzt.
 - Kachel-IDs bleiben beim Verschieben erhalten (wichtig für `wert/<id>` und `aktion/<id>`).
 - Kein neues Konfigurationsformat nötig – das Format von heute (`s`, `x`, `y`, `b`, `h`, `typ`, …) reicht.
 
-### 4.4 Bibliothek (wie bei Tessera)
+### 4.5 Bibliothek (wie bei Tessera)
 
-Unter den Seiten liegt die **Bibliothek** mit allem, was auf ein Display passt:
+In Variante B liegt unter den Seiten die **Bibliothek** (in Variante A als Liste/Baum im Popup „Kachel hinzufügen“) mit allem, was auf ein Display passt:
 
 - **Inhalt:** alle Variablen aus Symcon (mit Profil bzw. Darstellung), dazu die eigenen Kacheln des Displays: Uhr, Wetter, Energiefluss, „Gehe zu Seite“, Einstellungen.
 - **Einordnung nach Art:** Licht, Schalter, Status (Tür/Fenster/Bewegung), Rollo, Heizung, Szene/Skript, Sensor/Wert, Auswahl, Zahl. Symcon kennt keine festen Gerätearten wie Home Assistant; die Art wird aus Profil/Darstellung, Variablentyp und Aktion abgeleitet und lässt sich je Variable korrigieren.
@@ -98,7 +123,7 @@ Unter den Seiten liegt die **Bibliothek** mit allem, was auf ein Display passt:
 - **Ansichten:** „Passend“ (jede Kachel in ihrer üblichen Größe), 1 × 1, 2 × 1, 2 × 2, Liste. Die Kacheln sehen in der Bibliothek so aus wie auf dem Display.
 - **Hinzufügen:** ziehen, anklicken (erstes freies Feld der gewählten Seite) oder erst ein leeres Feld anklicken und dann suchen.
 
-### 4.5 Größenabhängige Kacheln
+### 4.6 Größenabhängige Kacheln
 
 Wie bei Tessera zeigt eine Kachel mehr, je größer sie ist: Licht 1 × 1 nur Schalten, 2 × 1 mit Helligkeitsregler, 2 × 2 zusätzlich Voreinstellungen; Wetter 1 × 1 Symbol und Temperatur, 2 × 1 mit Tagen daneben, größer mit Temperaturkurve. Antippen öffnet bei Bedarf eine **Detailkarte** mit allen Bedienelementen. Editor-Vorschau und Firmware müssen dieselben Regeln verwenden.
 
@@ -110,11 +135,19 @@ Wie bei Tessera zeigt eine Kachel mehr, je größer sie ist: Licht 1 × 1 nur Sc
   `{"name":"Wanddisplay","version":"…","ip":"192.168.2.213","mac":"…","modell":"ESP32-P4 5\""}`.
 - Neues Modul **Wanddisplay-Konfigurator** (Symcon-Konfigurator) abonniert `wanddisplay/+/hallo` und listet alle Displays mit Topic, IP, Version und ob schon eine Instanz existiert; „Erstellen“ legt die Wanddisplay-Instanz mit passendem Topic an.
 
-### 5.2 Firmware-Update aus Symcon
+### 5.2 Viele Displays (bis ca. 50, ohne feste Grenze)
+
+- **Je Display eine Instanz** mit eigenem Topic (`wanddisplay/<name>`); der **Konfigurator** (5.1) ist damit Pflicht und kommt früh.
+- **Gemeinsame Daten nur einmal:** Wetter und Kopfzeilen-Temperatur werden einmal auf ein gemeinsames Topic (`wanddisplay/alle/wetter`, retained) gesendet und von allen Displays abonniert – nicht 50-mal.
+- **Seiten wiederverwenden:** Seiten als **Vorlagen** speichern und in andere Displays kopieren (z. B. „Wetter + Energie“ auf allen Displays), oder ein Display komplett duplizieren und anpassen.
+- **Last:** Jede Instanz beobachtet nur ihre eigenen Variablen; das Energiefluss-Paket wird einmal berechnet und für alle Displays mit Energiekachel gemeinsam gesendet.
+- **Übersicht im Konfigurator:** Name, Raum, IP, Version, online/offline, letzte Anwesenheit.
+
+### 5.3 Firmware-Update aus Symcon
 
 - In der Wanddisplay-Instanz: Feld für das Update-Passwort und Knopf **„Firmware aktualisieren …“** (Datei hochladen) oder „Version aus Ordner X“.
 - Das Modul sendet die `.bin` per HTTP an `http://<ip>/update` (die Schnittstelle gibt es schon) und zeigt das Ergebnis; nach dem Neustart meldet `hallo` die neue Version.
-- Im Konfigurator: Versionen aller Displays auf einen Blick, „alle aktualisieren“.
+- Im Konfigurator: Versionen aller Displays auf einen Blick, „alle aktualisieren“ – nacheinander, damit nicht 50 Displays gleichzeitig neu starten.
 
 ## 6. Baustein 3 – Kacheltypen
 
@@ -174,14 +207,16 @@ Schätzung in Personentagen für erfahrene Entwicklung inkl. Test am echten Disp
 |---|---|---|
 | Grundlage Firmware | größenabhängige Kacheln, Detailkarten, Kopfzeile mit Wetter, Seitenpunkte und Wischen, helles/dunkles Design | 10–15 |
 | Bibliothek in Symcon | Variablen einlesen, Art ableiten, Räume, Suche/Filter | 4–6 |
-| Web-Editor | Seiten nebeneinander, Drag-and-drop, Größe per Griff, Einstellungen, Rückgängig, Speichern & senden, displaygetreue Vorschau | 15–22 |
+| Editor Variante A | dynamisches Konsolen-Formular, Popups je Kacheltyp, Vorschaubild je Seite | 8–12 |
+| Editor Variante B (optional) | Seiten nebeneinander, Drag-and-drop, Größe per Griff, Bibliothek, Rückgängig, displaygetreue Vorschau im Konsolen-Stil | 15–22 |
 | Einfache Kacheln | Schalter, Taster/Szene, Status, Wert, Auswahl, Zahl, Seite, Uhr | 8–12 |
 | Mittlere Kacheln | Licht, Rollo, Heizung | 7–10 |
 | Wetter | Modul mit Google Weather API, Kachel in allen Größen, Karte | 6–9 |
 | Energiefluss | Zuordnung im Editor, Kachel mit laufenden Punkten, Drosselung | 4–6 |
 | Verlaufsgrafik | Archivdaten, Kachel und Karte | 3–5 |
-| Verwaltung | Displays finden, Firmware-Update aus Symcon | 3–5 |
-| **Summe Kern** | | **≈ 60–90** |
+| Verwaltung | Konfigurator, Vorlagen/Duplizieren, gemeinsame Topics, Firmware-Update für viele Displays | 5–8 |
+| **Summe Kern mit A** | | **≈ 55–85** |
+| **mit A und B** | | **≈ 70–105** |
 
 Nicht im Kern: Medien (6–10), Kalender (4–6), Kamera live (8–15), Nachtmodus/Bildschirmschoner (3–5). Bewusst weggelassen: mehrere Boards, mehrere Sprachen, Plugins, Sprachsteuerung, Anrufe.
 
@@ -190,10 +225,11 @@ Nicht im Kern: Medien (6–10), Kalender (4–6), Kamera live (8–15), Nachtmod
 | Etappe | Inhalt | Ergebnis |
 |---|---|---|
 | 1 | Grundlage Firmware (größenabhängige Kacheln, Karten, Design) + Typ-Fallback auf `anzeige` | heutige Kacheln sehen aus wie in der Vorlage |
-| 2 | Web-Editor mit Bibliothek und Drag-and-drop | Pflege ohne Tabelle |
+| 2 | Editor Variante A im Konsolen-Formular + Konfigurator für mehrere Displays | alles in der Konsole konfigurierbar |
 | 3 | Wetter (Google) und Energiefluss | die beiden Kacheln aus den Bildern |
 | 4 | Licht, Rollo, Heizung, Status, Wert, Auswahl, Uhr, Seite | Kachelsatz für alle Räume |
-| 5 | Verlauf, Verwaltung/Update aus Symcon | Komfort |
+| 5 | Verlauf, Vorlagen, Update aus Symcon für alle Displays | Komfort |
+| 6 | Editor Variante B (Drag-and-drop) | wie Tessera |
 
 Jede Etappe ist für sich nutzbar und wird am echten Display und in Symcon getestet, bevor die nächste beginnt.
 
@@ -202,10 +238,11 @@ Jede Etappe ist für sich nutzbar und wird am echten Display und in Symcon getes
 Entschieden:
 - Wetter kommt aus der **Google Weather API**, abgefragt von einem Symcon-Modul (6.1).
 - Energiefluss/Hausverbrauch: **alle Werte als Symcon-Variablen**, im Editor zugeordnet (6.2).
+- **Alles im Symcon-Modul**, konfiguriert über die **Symcon-Konsole**, im **Stil der Konsole** (4.1).
+- **Anzahl Displays:** keine feste Grenze, ausgelegt auf bis ca. 50 (5.2).
+- **Zugriff nur im Heimnetz.**
 
 Offen:
-1. **Wo soll der Editor laufen?** Als eigene Seite im Browser (Vorschlag) oder eingebettet in die Kachel-Visualisierung von Symcon 8 (HTML-SDK; dann übernimmt Symcon die Anmeldung, aber wenig Platz und noch zu prüfen)?
-2. **Wie viele Displays** sind geplant? Bei einem einzigen kann die Verwaltung (Etappe 5) später kommen.
-3. **Welche Kacheltypen** sind nach Wetter und Energie am wichtigsten?
-4. **Zugriff von außen:** Editor nur im Heimnetz (einfacher) oder auch über den Symcon-Fernzugriff?
-5. **Design:** hell wie die Vorlage, dunkel wie heute, oder umschaltbar (Nachtmodus)?
+1. **Editor-Variante:** A (im Konsolen-Formular, ohne Drag-and-drop) zuerst und B später – oder gleich B?
+2. **Welche Kacheltypen** sind nach Wetter und Energie am wichtigsten?
+3. **Design der Displays:** hell wie die Vorlage, dunkel wie heute, oder umschaltbar (Nachtmodus)?
