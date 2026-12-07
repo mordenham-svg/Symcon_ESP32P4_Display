@@ -6,6 +6,20 @@
             "expanded": true,
             "items": [
                 {
+                    "type": "Select",
+                    "name": "Displaytyp",
+                    "caption": "Displaytyp",
+                    "options": [
+                        { "caption": "5 Zoll, 720 × 1280 (ESP32-P4-WIFI6-Touch-LCD-5)", "value": "lcd5" },
+                        { "caption": "4 Zoll, 720 × 720 (ESP32-P4-WIFI6-Touch-LCD-4B)", "value": "lcd4b" }
+                    ]
+                },
+                {
+                    "type": "Label",
+                    "name": "DisplayGemeldet",
+                    "caption": "Vom Display gemeldet: noch nichts (das Display meldet sich beim Verbinden)."
+                },
+                {
                     "type": "Label",
                     "caption": "Seiten und Kacheln per Drag-and-drop im Browser bearbeiten (nur aus dem Heimnetz erreichbar). Speichern im Editor überschreibt die Listen unten und sendet sofort an das Display. Ohne Passwort kann jeder im Heimnetz das Layout ändern; mit Passwort lautet der Benutzername „admin“. Ein geändertes Passwort gilt erst nach „Änderungen übernehmen“."
                 },
@@ -168,5 +182,11 @@
             "onClick": "P4D_Senden($id);"
         }
     ],
-    "status": []
+    "status": [
+        {
+            "code": 201,
+            "icon": "error",
+            "caption": "Das Display meldet ein anderes Modell als den eingestellten Displaytyp (Debug/Meldungen prüfen)"
+        }
+    ]
 }

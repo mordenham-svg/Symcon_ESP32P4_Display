@@ -29,7 +29,7 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
 ```json
 {
   "instanz": {"id": 12345, "name": "Wanddisplay Flur", "topic": "wanddisplay/display1"},
-  "display": {"breite": 720, "hoehe": 1280},
+  "display": {"typ": "lcd5", "breite": 720, "hoehe": 1280, "name": "ESP32-P4-WIFI6-Touch-LCD-5"},
   "kopf":    {"temperatur": "21,5 °C"},
   "seiten":  [{"name": "Start", "spalten": 2, "zeilen": 3}],
   "kacheln": [{
@@ -43,12 +43,28 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
 }
 ```
 
-- `typ`: `schalter` | `taster` | `dimmer` | `anzeige`
+- `display`: eingestellter Displaytyp (Instanz-Eigenschaft `Displaytyp`), daraus die Auflösung der Vorschau:
+
+  | `typ` | Display | `breite` × `hoehe` | `name` |
+  |---|---|---|---|
+  | `lcd5` (Standard) | 5 Zoll, hochkant | 720 × 1280 | `ESP32-P4-WIFI6-Touch-LCD-5` |
+  | `lcd4b` | 4 Zoll, quadratisch | 720 × 720 | `ESP32-P4-WIFI6-Touch-LCD-4B` |
+
+  Fehlt `display` oder sind die Werte ungültig, nimmt der Editor 720 × 1280. Standardzoom: Seite ca. 520 px hoch.
+- `typ` (Kachel): `schalter` | `taster` | `dimmer` | `anzeige`
 - `farbe`, `farbe_aktiv`: Ganzzahl `0xRRGGBB`, `-1` = Standard (Kachel `#2a3038`, aktiv `#f2b33d`)
 - Grenzen: 1–16 Seiten, Raster je Seite 2–8 Spalten × 2–8 Zeilen, Kachel muss ganz im Raster liegen, Kacheln einer Seite dürfen sich nicht überlappen, höchstens 512 Kacheln.
 - Im Symcon-Modul stehen die Kacheln weiter in der Listen-Eigenschaft `Kacheln` mit den Spalten
   `Seite, Spalte, Zeile, Breite, Hoehe, Typ, Text, Variable, Skript, Symbol, SymbolAktiv, Farbe, FarbeAktiv, Min, Max`
   (Seite/Spalte/Zeile dort **1-basiert**), Seiten in `Seiten` mit `Name, Spalten, Zeilen`. Das Backend rechnet um.
+
+## MQTT: Displaytyp in `config` und `hallo`
+
+- `<topic>/config` (Symcon → Display) enthält zusätzlich `"display": "lcd5" | "lcd4b"` (eingestellter Typ; die Firmware ignoriert unbekannte Felder).
+- `<topic>/hallo` (Display → Symcon): Nutzlast künftig JSON `{"modell":"lcd4b","version":"1.4.0"}`; ältere Firmware schickt nichts oder Text – das bleibt gültig (Modell dann unbekannt, keine Prüfung).
+  Das Modul speichert Modell, Version und Zeit im Attribut `DisplayGemeldet` und zeigt sie im Konfigurationsformular.
+  Weicht ein gemeldetes Modell vom eingestellten `Displaytyp` ab: Debug-Ausgabe, Warnung im Meldungsfenster, Instanzstatus 201
+  („Display meldet ein anderes Modell …“). Es wird **nicht** automatisch umgestellt; passt es wieder, Status 102.
 
 ## Bibliothek
 
@@ -101,9 +117,9 @@ Schriften für die Vorschau: `ESP32P4Display/editor/schriften/Montserrat-Medium.
 
 ## Vorschau = Display (Regeln aus `firmware/main/ui.c`)
 
-- Display 720 × 1280 px, Hintergrund `#101418`
+- Display 720 × 1280 px (`lcd5`) bzw. 720 × 720 px (`lcd4b`), Hintergrund `#101418`; alle folgenden Regeln gelten für beide Typen gleich (Breite jeweils 720, daher gleiche Schriften)
 - Seite: Innenabstand 20 px; oben Kopfzeile (Innenabstand oben/unten 10 px, Schrift Montserrat 28 px, Farbe `#e8eaed`): links „Name  n/N“ (nur „Name“, wenn nur eine Seite), rechts Temperatur (Symbol `temperature-half` + Text, falls vorhanden), Uhrzeit HH:MM, WLAN-Symbol (FA `wifi`, U+F1EB), Abstand 24 px
-- 12 px zwischen Kopfzeile und Raster; Raster füllt den Rest, Spalten/Zeilen gleich groß, Lücke 16 px (8 px, wenn Spalten > 5 oder Zeilen > 5)
+- 12 px zwischen Kopfzeile und Raster; Raster füllt den Rest (Breite − 2 × 20, Höhe bis 20 px über dem unteren Rand), Spalten/Zeilen gleich groß, Lücke 16 px (8 px, wenn Spalten > 5 oder Zeilen > 5)
 - Kachel: Radius 28 px, Innenabstand 8 px, senkrecht gleichmäßig verteilt (space-evenly), zentriert, von oben: Beschriftung (falls Text), Symbol (falls vorhanden), Zustand (außer bei `taster`; ohne Wert „--“)
 - Schriften nach `n = max(spalten, zeilen)`: n≤2 Symbol 72 / Zustand 40 / Beschriftung max 44; n≤3 60/32/40; n≤4 44/28/32; n≤6 30/22/24; sonst 22/16/20
 - Beschriftung: größte Stufe aus 44, 40, 36, 32, 28, 24, 22, 20, 18, 16, 14 (≤ max), die einzeilig in die Breite passt, oder – wenn der Text ein Leerzeichen enthält – zweizeilig; Höhe = Kachelinnenhöhe minus Zeilenhöhe Symbol und Zustand minus 2 × 4 px

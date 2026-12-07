@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Wanddisplay (ESP32-P4, 5")
+ * Wanddisplay (ESP32-P4, 5" 720x1280 oder 4" 720x720, Eigenschaft "Displaytyp")
  *
  * Verbindet ein Wanddisplay über den MQTT-Server von IP-Symcon.
  *
@@ -13,6 +13,7 @@ declare(strict_types=1);
  *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","zeit":1733500000} Kopfzeile (retained)
  *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl
  *   <basis>/hallo         Display -> Symcon  Display ist (neu) verbunden -> alles senden
+ *                                            Nutzlast {"modell":"lcd4b","version":"..."} (aeltere Firmware: leer/Text)
  *   <basis>/status        Display -> Symcon  "online" / "offline" (Last Will)
  *   <basis>/anwesenheit   Display -> Symcon  "1" / "0" (Radar)
  */
@@ -25,9 +26,15 @@ class ESP32P4Display extends IPSModule
     /** Port der Symcon-Verwaltungskonsole / des WebServers fuer Hooks */
     private const SYMCON_PORT = 3777;
 
-    /** Aufloesung des Displays (fuer die Vorschau im Editor) */
-    private const DISPLAY_BREITE = 720;
-    private const DISPLAY_HOEHE = 1280;
+    /** Unterstuetzte Displaytypen (Eigenschaft "Displaytyp"); Aufloesung fuer die Vorschau im Editor */
+    private const DISPLAY_TYPEN = [
+        'lcd5'  => ['breite' => 720, 'hoehe' => 1280, 'zoll' => 5, 'name' => 'ESP32-P4-WIFI6-Touch-LCD-5'],
+        'lcd4b' => ['breite' => 720, 'hoehe' => 720, 'zoll' => 4, 'name' => 'ESP32-P4-WIFI6-Touch-LCD-4B'],
+    ];
+    private const DISPLAY_STANDARD = 'lcd5';
+
+    /** Instanzstatus: Display meldet ein anderes Modell als eingestellt (siehe form.json "status") */
+    private const STATUS_FALSCHES_MODELL = 201;
 
     /** Grenzen des Editors (siehe docs/editor-schnittstelle.md) */
     private const MAX_SEITEN = 16;
@@ -45,6 +52,7 @@ class ESP32P4Display extends IPSModule
         $this->ConnectParent(self::MQTT_SERVER);
 
         $this->RegisterPropertyString('Topic', 'wanddisplay/display1');
+        $this->RegisterPropertyString('Displaytyp', self::DISPLAY_STANDARD);
         $this->RegisterPropertyBoolean('Latin1Datenfluss', true);
         $this->RegisterPropertyInteger('Timeout', 30);
         $this->RegisterPropertyInteger('HelligkeitAn', 100);
@@ -58,6 +66,8 @@ class ESP32P4Display extends IPSModule
         $this->RegisterPropertyString('EditorPasswort', '');
 
         $this->RegisterAttributeString('Beobachtet', '[]');
+        // zuletzt vom Display (Topic "hallo") gemeldet: {"modell":"","version":"","zeit":0}
+        $this->RegisterAttributeString('DisplayGemeldet', '{}');
 
         $this->RegisterVariableBoolean('Online', 'Online', '', 1);
         $this->RegisterVariableBoolean('Anwesenheit', 'Anwesenheit', '~Presence', 2);
@@ -87,6 +97,9 @@ class ESP32P4Display extends IPSModule
         $this->WriteAttributeString('Beobachtet', json_encode($beobachtet));
 
         $this->SetSummary($this->ReadPropertyString('Topic'));
+
+        // gemeldetes Modell mit dem eingestellten Displaytyp vergleichen (setzt den Status)
+        $this->modellPruefen(false);
 
         // WebHook fuer den Editor erst eintragen, wenn der Kernel bereit ist
         if (IPS_GetKernelRunlevel() == KR_READY) {
@@ -146,6 +159,7 @@ class ESP32P4Display extends IPSModule
         $this->SendDebug('Empfang', $rest . ' = ' . $payload, 0);
 
         if ($rest === 'hallo') {
+            $this->halloAuswerten($payload);
             $this->SetValue('Online', true);
             $this->Senden();
         } elseif ($rest === 'status') {
@@ -194,6 +208,7 @@ class ESP32P4Display extends IPSModule
 
         $konfig = [
             'v'       => 1,
+            'display' => $this->displayTyp(),
             'anzeige' => [
                 'timeout'   => $this->ReadPropertyInteger('Timeout'),
                 'hell_an'   => $this->ReadPropertyInteger('HelligkeitAn'),
@@ -209,6 +224,160 @@ class ESP32P4Display extends IPSModule
         foreach ($this->kacheln() as $id => $k) {
             $this->wertSenden($id, $k);
         }
+    }
+
+    /**
+     * Konfigurationsformular: form.json plus vom Display gemeldetes Modell/Firmware.
+     */
+    public function GetConfigurationForm()
+    {
+        $json = (string) file_get_contents(__DIR__ . '/form.json');
+        $form = json_decode($json, true);
+        if (!is_array($form) || !isset($form['elements']) || !is_array($form['elements'])) {
+            return $json;
+        }
+        $text = $this->gemeldetText();
+        foreach ($form['elements'] as &$bereich) {
+            if (!is_array($bereich) || !isset($bereich['items']) || !is_array($bereich['items'])) {
+                continue;
+            }
+            foreach ($bereich['items'] as &$element) {
+                if (is_array($element) && ($element['name'] ?? '') === 'DisplayGemeldet') {
+                    $element['caption'] = $text;
+                }
+            }
+            unset($element);
+        }
+        unset($bereich);
+        return json_encode($form, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    // ------------------------------------------------------------------
+    // Displaytyp
+
+    /** Eingestellter Displaytyp ('lcd5' | 'lcd4b'); Unbekanntes -> Standard. */
+    private function displayTyp(): string
+    {
+        $typ = $this->ReadPropertyString('Displaytyp');
+        return isset(self::DISPLAY_TYPEN[$typ]) ? $typ : self::DISPLAY_STANDARD;
+    }
+
+    /** Typ, Aufloesung und Name des eingestellten Displays (fuer den Editor). */
+    private function displayDaten(): array
+    {
+        $typ = $this->displayTyp();
+        $d = self::DISPLAY_TYPEN[$typ];
+        return [
+            'typ'    => $typ,
+            'breite' => $d['breite'],
+            'hoehe'  => $d['hoehe'],
+            'name'   => $d['name'],
+        ];
+    }
+
+    /** Kurzbezeichnung, z. B. "4 Zoll, 720 × 720 (lcd4b)"; unbekannt -> nur Kennung. */
+    private function displayBezeichnung(string $typ): string
+    {
+        if (!isset(self::DISPLAY_TYPEN[$typ])) {
+            return '„' . $typ . '“ (unbekannt)';
+        }
+        $d = self::DISPLAY_TYPEN[$typ];
+        return $d['zoll'] . ' Zoll, ' . $d['breite'] . ' × ' . $d['hoehe'] . ' (' . $typ . ')';
+    }
+
+    /** Zuletzt gemeldete Daten: ['modell' => string, 'version' => string, 'zeit' => int] */
+    private function gemeldet(): array
+    {
+        $d = json_decode($this->ReadAttributeString('DisplayGemeldet'), true);
+        if (!is_array($d)) {
+            $d = [];
+        }
+        return [
+            'modell'  => is_scalar($d['modell'] ?? null) ? (string) $d['modell'] : '',
+            'version' => is_scalar($d['version'] ?? null) ? (string) $d['version'] : '',
+            'zeit'    => (int) ($d['zeit'] ?? 0),
+        ];
+    }
+
+    /** Nur druckbares ASCII, gekuerzt (Modell/Version kommen vom Netz). */
+    private function kurzText($wert, int $max): string
+    {
+        if (!is_scalar($wert)) {
+            return '';
+        }
+        $s = (string) preg_replace('/[^\x20-\x7E]/', '', (string) $wert);
+        return substr(trim($s), 0, $max);
+    }
+
+    /**
+     * Topic "hallo": neue Firmware sendet {"modell":"lcd4b","version":"..."},
+     * aeltere nichts oder Text -> Modell/Version unbekannt.
+     */
+    private function halloAuswerten(string $payload): void
+    {
+        $modell = '';
+        $version = '';
+        $daten = json_decode($payload, true);
+        if (is_array($daten)) {
+            $modell = $this->kurzText($daten['modell'] ?? '', 32);
+            $version = $this->kurzText($daten['version'] ?? '', 48);
+        }
+        $this->WriteAttributeString('DisplayGemeldet', (string) json_encode([
+            'modell'  => $modell,
+            'version' => $version,
+            'zeit'    => time(),
+        ]));
+        $this->SendDebug('Hallo', 'Modell: ' . ($modell !== '' ? $modell : '(nicht gemeldet)')
+            . ', Version: ' . ($version !== '' ? $version : '(nicht gemeldet)'), 0);
+        $this->modellPruefen(true);
+        $this->UpdateFormField('DisplayGemeldet', 'caption', $this->gemeldetText());
+    }
+
+    /**
+     * Gemeldetes Modell mit der Eigenschaft vergleichen. Abweichung: Status 201 (+ Warnung im Log),
+     * es wird NICHT automatisch umgestellt. Ohne Meldung (aeltere Firmware) keine Pruefung.
+     */
+    private function modellPruefen(bool $protokollieren): void
+    {
+        $modell = $this->gemeldet()['modell'];
+        $typ = $this->displayTyp();
+        $status = (int) IPS_GetInstance($this->InstanceID)['InstanceStatus'];
+        if ($modell === '' || $modell === $typ) {
+            if ($status === self::STATUS_FALSCHES_MODELL) {
+                $this->SetStatus(IS_ACTIVE);
+            }
+            return;
+        }
+        $text = 'Das Display meldet ' . $this->displayBezeichnung($modell) . ', eingestellt ist '
+            . $this->displayBezeichnung($typ) . '. Bitte die Eigenschaft „Displaytyp“ prüfen.';
+        $this->SendDebug('Displaytyp', $text, 0);
+        if ($protokollieren) {
+            $this->LogMessage($text, KL_WARNING);
+        }
+        if ($status !== self::STATUS_FALSCHES_MODELL) {
+            $this->SetStatus(self::STATUS_FALSCHES_MODELL);
+        }
+    }
+
+    /** Text fuer das Formular: was das Display zuletzt gemeldet hat. */
+    private function gemeldetText(): string
+    {
+        $g = $this->gemeldet();
+        if ($g['zeit'] <= 0) {
+            return 'Vom Display gemeldet: noch nichts (das Display meldet sich beim Verbinden).';
+        }
+        $teile = [];
+        $teile[] = $g['modell'] !== '' ? $this->displayBezeichnung($g['modell'])
+            : 'Modell unbekannt (ältere Firmware meldet kein Modell)';
+        if ($g['version'] !== '') {
+            $teile[] = 'Firmware ' . $g['version'];
+        }
+        $teile[] = 'am ' . date('d.m.Y H:i', $g['zeit']);
+        $text = 'Vom Display gemeldet: ' . implode(', ', $teile);
+        if ($g['modell'] !== '' && $g['modell'] !== $this->displayTyp()) {
+            $text .= ' – passt NICHT zum eingestellten Displaytyp!';
+        }
+        return $text;
     }
 
     // ------------------------------------------------------------------
@@ -742,7 +911,7 @@ class ESP32P4Display extends IPSModule
                 'name'  => IPS_GetName($this->InstanceID),
                 'topic' => $this->ReadPropertyString('Topic'),
             ],
-            'display' => ['breite' => self::DISPLAY_BREITE, 'hoehe' => self::DISPLAY_HOEHE],
+            'display' => $this->displayDaten(),
             'kopf'    => ['temperatur' => $temperatur],
             'seiten'  => $seiten,
             'kacheln' => $kacheln,

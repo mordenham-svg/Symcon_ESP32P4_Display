@@ -132,6 +132,7 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .kopf .knopf:not(.knopf-primaer):hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); border-color: var(--kopf-text-leise); }
 .kopf-titel { min-width: 0; }
 .kopf-name { font-size: var(--schrift-gross); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kopf-typ { margin-left: 8px; font-size: var(--schrift-mini); font-weight: 400; color: var(--kopf-text-leise); }
 .kopf-topic { font-size: var(--schrift-mini); color: var(--kopf-text-leise); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kopf-gruppe { display: flex; gap: var(--abstand-xs); }
 .zoom-wert { min-width: 60px; padding: 0 var(--abstand-s); }
@@ -188,7 +189,7 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv {
   font-kerning: none;
   position: absolute; left: 0; top: 0;
-  width: 720px; height: 1280px;
+  width: var(--dv-b, 720px); height: var(--dv-h, 1280px);   /* Displaytyp, von editor.js gesetzt */
   transform-origin: 0 0;
   background: var(--dv-hintergrund);
   color: var(--dv-text);

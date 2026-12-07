@@ -9,7 +9,10 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
 
-Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
+Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW] [--typ lcd5|lcd4b]
+
+    --typ lcd5   5 Zoll, 720 x 1280 hochkant (Standard)
+    --typ lcd4b  4 Zoll, 720 x 720 quadratisch, eigenes Beispiel-Layout
 """
 import argparse
 import base64
@@ -415,6 +418,41 @@ LAYOUT = {
     ],
 }
 
+# Beispiel-Layout fuer das quadratische 4-Zoll-Display (720 x 720)
+LAYOUT_LCD4B = {
+    "seiten": [
+        {"name": "Start", "spalten": 3, "zeilen": 3},
+        {"name": "Licht", "spalten": 2, "zeilen": 2},
+        {"name": "Energie", "spalten": 4, "zeilen": 4},
+    ],
+    "kacheln": [
+        kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
+        kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse", "dimmer", text="Rollladen"),
+        kachel(0, 2, 0, "Wohnzimmer", "Solltemperatur", "dimmer", text="Heizung"),
+        kachel(0, 0, 1, "Garten", "Außentemperatur", "anzeige", b=2, text="Außen"),
+        kachel(0, 2, 1, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
+        kachel(0, 0, 2, "Szenen", "Alles aus", "taster", farbe=0x5a2a2a),
+        kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
+        kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
+        kachel(1, 0, 1, "Garten", "Gartenbeleuchtung", "schalter", b=2, text="Garten", farbe_aktiv=0x4caf50),
+        kachel(2, 0, 0, "Energie", "PV-Erzeugung", "anzeige", b=2, text="PV-Anlage", farbe=0x2a3a2a),
+        kachel(2, 2, 0, "Energie", "Hausverbrauch", "anzeige", b=2, text="Verbrauch"),
+        kachel(2, 0, 1, "Energie", "Batterie Ladestand", "anzeige", text="Speicher"),
+        kachel(2, 1, 1, "Energie", "Netzbezug", "anzeige", text="Bezug"),
+        kachel(2, 2, 1, "Energie", "Einspeisung", "anzeige", text="Einspeisung"),
+        kachel(2, 3, 1, "Energie", "Strompreis", "anzeige", text="Preis"),
+        kachel(2, 0, 2, "Energie", "PV Ertrag heute", "anzeige", b=2, text="PV heute"),
+        kachel(2, 2, 2, "Energie", "Verbrauch heute", "anzeige", b=2, text="Verbrauch heute"),
+    ],
+}
+
+# Displaytypen wie im Modul (module.php DISPLAY_TYPEN)
+DISPLAY_TYPEN = {
+    "lcd5": {"typ": "lcd5", "breite": 720, "hoehe": 1280, "name": "ESP32-P4-WIFI6-Touch-LCD-5"},
+    "lcd4b": {"typ": "lcd4b", "breite": 720, "hoehe": 720, "name": "ESP32-P4-WIFI6-Touch-LCD-4B"},
+}
+DISPLAY = DISPLAY_TYPEN["lcd5"]
+
 # ---------------------------------------------------------------------------
 # Validierung (wie Schnittstelle)
 # ---------------------------------------------------------------------------
@@ -582,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
         if api == "laden":
             with SPERRE:
                 antwort = {
-                    "instanz": INSTANZ, "display": {"breite": 720, "hoehe": 1280},
+                    "instanz": INSTANZ, "display": DISPLAY,
                     "kopf": {"temperatur": "4,0 °C"},
                     "seiten": LAYOUT["seiten"], "kacheln": LAYOUT["kacheln"],
                 }
@@ -652,13 +690,20 @@ def main():
     ap = argparse.ArgumentParser(description="Testserver für den Display-Editor")
     ap.add_argument("port", nargs="?", type=int, default=8765)
     ap.add_argument("--passwort", help="Editor-Passwort simulieren (HTTP-Basic, Benutzer admin)")
+    ap.add_argument("--typ", choices=sorted(DISPLAY_TYPEN), default="lcd5",
+                    help="Displaytyp: lcd5 = 5 Zoll 720x1280 (Standard), lcd4b = 4 Zoll 720x720")
     a = ap.parse_args()
     Handler.passwort = a.passwort
+    global DISPLAY
+    DISPLAY = DISPLAY_TYPEN[a.typ]
+    if a.typ == "lcd4b":
+        LAYOUT["seiten"], LAYOUT["kacheln"] = LAYOUT_LCD4B["seiten"], LAYOUT_LCD4B["kacheln"]
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Editor-Testserver: http://127.0.0.1:{a.port}{HOOK}", flush=True)
     print(f"{len(OBJEKTE)} Objekte, Dateien aus {EDITOR}", flush=True)
+    print(f"Displaytyp {DISPLAY['typ']}: {DISPLAY['breite']} x {DISPLAY['hoehe']} ({DISPLAY['name']})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
