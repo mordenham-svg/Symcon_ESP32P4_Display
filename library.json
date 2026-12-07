@@ -1,8 +1,8 @@
 {
-    "id": "{749B4836-662C-4F7A-A64B-CF5FFF8A4DC1}",
+    "id": "{BCB12E08-5459-4935-83E1-127F9FF9346A}",
     "author": "mordenham-svg",
-    "name": "Wanddisplay",
-    "url": "https://github.com/mordenham-svg/Display_5Zoll_Wand",
+    "name": "Symcon ESP32P4 Display",
+    "url": "https://github.com/mordenham-svg/Symcon_ESP32P4_Display",
     "compatibility": {
         "version": "8.0"
     },

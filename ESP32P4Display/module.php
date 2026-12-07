@@ -16,7 +16,7 @@ declare(strict_types=1);
  *   <basis>/status        Display -> Symcon  "online" / "offline" (Last Will)
  *   <basis>/anwesenheit   Display -> Symcon  "1" / "0" (Radar)
  */
-class Wanddisplay extends IPSModule
+class ESP32P4Display extends IPSModule
 {
     private const MQTT_SERVER = '{C6D2AEB3-6E1F-4B2E-8E69-3A1A00246850}';
     private const MQTT_TX = '{043EA491-0325-4ADD-8FC2-A30C8EEB4D3F}';
@@ -117,7 +117,7 @@ class Wanddisplay extends IPSModule
     }
 
     /**
-     * WD_Senden: komplette Konfiguration und alle Werte an das Display schicken.
+     * P4D_Senden: komplette Konfiguration und alle Werte an das Display schicken.
      */
     public function Senden()
     {

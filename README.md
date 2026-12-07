@@ -1,4 +1,4 @@
-# Display_5Zoll_Wand
+# Symcon_ESP32P4_Display
 
 Wanddisplay als Ersatz für einen Doppelschalter (zwei Unterputzdosen senkrecht, Rahmenmaß ca. 80 × 151 mm).
 
@@ -96,13 +96,16 @@ curl.exe -u admin:PASSWORT --data-binary "@build/wanddisplay.bin" http://<IP-des
 
 ## IP-Symcon-Modul
 
-Ordner `Wanddisplay/` (IP-Symcon 8).
+> **Neues Projekt:** Hervorgegangen aus [Display_5Zoll_Wand](https://github.com/mordenham-svg/Display_5Zoll_Wand), das unverändert bestehen bleibt. Hier geht es mit dem Editor und neuen Kacheltypen weiter, siehe [Konzept](docs/konzept-editor.md).
+> Das Modul hat eigene IDs und das Präfix `P4D`, beide Bibliotheken lassen sich also gleichzeitig in Symcon installieren. Nur dasselbe MQTT-Topic dürfen sie nicht gleichzeitig benutzen.
+
+Ordner `ESP32P4Display/` (IP-Symcon 8).
 
 ### Installation
 
 1. In Symcon eine Instanz **MQTT Server** anlegen (Port 1883), falls noch keine existiert.
-2. *Module Control* → Hinzufügen → `https://github.com/mordenham-svg/Display_5Zoll_Wand`
-3. Instanz **Wanddisplay** anlegen; sie hängt sich an den MQTT Server.
+2. *Module Control* → Hinzufügen → `https://github.com/mordenham-svg/Symcon_ESP32P4_Display`
+3. Instanz **ESP32P4Display** anlegen (Alias „Wanddisplay 5 Zoll (ESP32-P4)“); sie hängt sich an den MQTT Server.
 4. Im Modul dasselbe Topic eintragen wie im Display (Standard `wanddisplay/display1`).
 
 ### Konfiguration im Modul

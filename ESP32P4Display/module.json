@@ -1,6 +1,6 @@
 {
-    "id": "{C04498BB-7626-4E1C-9D8C-745124901A29}",
-    "name": "Wanddisplay",
+    "id": "{43E31D45-9BEB-4475-A6C4-9B0094E01AA6}",
+    "name": "ESP32P4Display",
     "type": 3,
     "vendor": "",
     "aliases": [
@@ -13,5 +13,5 @@
     "implemented": [
         "{7F7632D9-FA40-4F38-8DEA-C83CD4325A32}"
     ],
-    "prefix": "WD"
+    "prefix": "P4D"
 }
