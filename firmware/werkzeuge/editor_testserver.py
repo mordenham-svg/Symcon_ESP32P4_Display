@@ -9,10 +9,17 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
 
-Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW] [--typ lcd5|lcd4b]
+Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
+                [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]
 
     --typ lcd5   5 Zoll, 720 x 1280 hochkant (Standard)
     --typ lcd4b  4 Zoll, 720 x 720 quadratisch, eigenes Beispiel-Layout
+    --typ lcd7   7 Zoll, Panel 720 x 1280, Standard quer -> 1280 x 720
+    --typ lcd8   8 Zoll, Panel 800 x 1280, Standard quer -> 1280 x 800
+    --typ lcd10  10,1 Zoll, Panel 800 x 1280, Standard quer -> 1280 x 800
+    --quer       Querformat erzwingen (Breite/Hoehe getauscht), eigenes Beispiel-Layout 4x3/5x3/4x2
+    --hoch       Hochkant erzwingen (z. B. lcd10 800 x 1280, Beispiel-Layout wie lcd5)
+                 (--quer/--hoch nicht bei lcd4b, quadratisch)
 """
 import argparse
 import base64
@@ -446,12 +453,65 @@ LAYOUT_LCD4B = {
     ],
 }
 
-# Displaytypen wie im Modul (module.php DISPLAY_TYPEN)
-DISPLAY_TYPEN = {
-    "lcd5": {"typ": "lcd5", "breite": 720, "hoehe": 1280, "name": "ESP32-P4-WIFI6-Touch-LCD-5"},
-    "lcd4b": {"typ": "lcd4b", "breite": 720, "hoehe": 720, "name": "ESP32-P4-WIFI6-Touch-LCD-4B"},
+# Beispiel-Layout fuer Querformat (lcd7/lcd8/lcd10, Standard; z. B. 1280 x 800)
+LAYOUT_QUER = {
+    "seiten": [
+        {"name": "Start", "spalten": 4, "zeilen": 3},
+        {"name": "Licht", "spalten": 5, "zeilen": 3},
+        {"name": "Energie", "spalten": 4, "zeilen": 2},
+    ],
+    "kacheln": [
+        kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
+        kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse", "dimmer", text="Rollladen"),
+        kachel(0, 2, 0, "Wohnzimmer", "Solltemperatur", "dimmer", text="Heizung"),
+        kachel(0, 3, 0, "Garten", "Außentemperatur", "anzeige", h=2, text="Außen"),
+        kachel(0, 0, 1, "Energie", "PV-Erzeugung", "anzeige", b=2, text="PV-Anlage", farbe=0x2a3a2a),
+        kachel(0, 2, 1, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
+        kachel(0, 0, 2, "Szenen", "Alles aus", "taster", farbe=0x5a2a2a),
+        kachel(0, 1, 2, "Szenen", "Gute Nacht", "taster"),
+        kachel(0, 2, 2, "Szenen", "Kino", "taster"),
+        kachel(0, 3, 2, "Garten", "Gartenbeleuchtung", "schalter", text="Garten", farbe_aktiv=0x4caf50),
+        kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
+        kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
+        kachel(1, 2, 0, "Flur", "Deckenlicht", "schalter", text="Flur"),
+        kachel(1, 3, 0, "Wohnzimmer", "Stehlampe", "dimmer"),
+        kachel(1, 4, 0, "Wohnzimmer", "Leselampe", "dimmer"),
+        kachel(1, 0, 1, "Schlafzimmer", "Deckenlicht", "schalter", text="Schlafzimmer"),
+        kachel(1, 1, 1, "Bad", "Deckenlicht", "schalter", text="Bad"),
+        kachel(1, 2, 1, "Terrasse", "Terrassenlicht", "schalter", b=2, text="Terrasse"),
+        kachel(1, 0, 2, "Garten", "Wegbeleuchtung", "schalter", b=2, text="Weg"),
+        kachel(2, 0, 0, "Energie", "PV-Erzeugung", "anzeige", b=2, text="PV-Anlage", farbe=0x2a3a2a),
+        kachel(2, 2, 0, "Energie", "Hausverbrauch", "anzeige", text="Verbrauch"),
+        kachel(2, 3, 0, "Energie", "Batterie Ladestand", "anzeige", text="Speicher"),
+        kachel(2, 0, 1, "Energie", "Netzbezug", "anzeige", text="Bezug"),
+        kachel(2, 1, 1, "Energie", "Einspeisung", "anzeige", text="Einspeisung"),
+        kachel(2, 2, 1, "Energie", "PV Ertrag heute", "anzeige", text="PV heute"),
+        kachel(2, 3, 1, "Energie", "Strompreis", "anzeige", text="Preis"),
+    ],
 }
-DISPLAY = DISPLAY_TYPEN["lcd5"]
+
+# Displaytypen wie im Modul (module.php DISPLAY_TYPEN): native Panel-Aufloesung (alle hochkant)
+# und Standard-Ausrichtung
+DISPLAY_TYPEN = {
+    "lcd5": {"breite": 720, "hoehe": 1280, "zoll": "5", "ausrichtung": "hoch", "name": "ESP32-P4-WIFI6-Touch-LCD-5"},
+    "lcd4b": {"breite": 720, "hoehe": 720, "zoll": "4", "ausrichtung": "hoch", "name": "ESP32-P4-WIFI6-Touch-LCD-4B"},
+    "lcd7": {"breite": 720, "hoehe": 1280, "zoll": "7", "ausrichtung": "quer", "name": "ESP32-P4-WIFI6-Touch-LCD-7"},
+    "lcd8": {"breite": 800, "hoehe": 1280, "zoll": "8", "ausrichtung": "quer", "name": "ESP32-P4-WIFI6-Touch-LCD-8"},
+    "lcd10": {"breite": 800, "hoehe": 1280, "zoll": "10,1", "ausrichtung": "quer", "name": "ESP32-P4-WIFI6-Touch-LCD-10.1"},
+}
+
+
+def display_daten(typ, ausrichtung=""):
+    """Wie module.php displayDaten(): Breite/Hoehe nach Ausrichtung ('' = Standard des Typs,
+    quadratisch immer 'hoch')."""
+    d = DISPLAY_TYPEN[typ]
+    kurz, lang = min(d["breite"], d["hoehe"]), max(d["breite"], d["hoehe"])
+    quer = (ausrichtung or d["ausrichtung"]) == "quer" and kurz != lang
+    return {"typ": typ, "breite": lang if quer else kurz, "hoehe": kurz if quer else lang,
+            "ausrichtung": "quer" if quer else "hoch", "zoll": d["zoll"], "name": d["name"]}
+
+
+DISPLAY = display_daten("lcd5")
 
 # ---------------------------------------------------------------------------
 # Validierung (wie Schnittstelle)
@@ -620,7 +680,7 @@ class Handler(BaseHTTPRequestHandler):
         if api == "laden":
             with SPERRE:
                 antwort = {
-                    "instanz": INSTANZ, "display": DISPLAY,
+                    "instanz": INSTANZ, "display": DISPLAY, "ausrichtung": DISPLAY["ausrichtung"],
                     "kopf": {"temperatur": "4,0 °C"},
                     "seiten": LAYOUT["seiten"], "kacheln": LAYOUT["kacheln"],
                 }
@@ -691,19 +751,30 @@ def main():
     ap.add_argument("port", nargs="?", type=int, default=8765)
     ap.add_argument("--passwort", help="Editor-Passwort simulieren (HTTP-Basic, Benutzer admin)")
     ap.add_argument("--typ", choices=sorted(DISPLAY_TYPEN), default="lcd5",
-                    help="Displaytyp: lcd5 = 5 Zoll 720x1280 (Standard), lcd4b = 4 Zoll 720x720")
+                    help="Displaytyp: lcd5 = 5 Zoll 720x1280 (Standard), lcd4b = 4 Zoll 720x720, "
+                         "lcd7 = 7 Zoll 720x1280, lcd8 = 8 Zoll 800x1280, lcd10 = 10,1 Zoll 800x1280")
+    richtung = ap.add_mutually_exclusive_group()
+    richtung.add_argument("--quer", action="store_const", const="quer", dest="ausrichtung", default="",
+                          help="Querformat erzwingen (z. B. 1280x800; Standard bei lcd7/lcd8/lcd10)")
+    richtung.add_argument("--hoch", action="store_const", const="hoch", dest="ausrichtung",
+                          help="Hochkant erzwingen (Standard bei lcd5)")
     a = ap.parse_args()
+    if a.ausrichtung and a.typ == "lcd4b":
+        ap.error("--quer/--hoch sind beim quadratischen lcd4b ohne Wirkung")
     Handler.passwort = a.passwort
     global DISPLAY
-    DISPLAY = DISPLAY_TYPEN[a.typ]
+    DISPLAY = display_daten(a.typ, a.ausrichtung)
     if a.typ == "lcd4b":
         LAYOUT["seiten"], LAYOUT["kacheln"] = LAYOUT_LCD4B["seiten"], LAYOUT_LCD4B["kacheln"]
+    elif DISPLAY["ausrichtung"] == "quer":
+        LAYOUT["seiten"], LAYOUT["kacheln"] = LAYOUT_QUER["seiten"], LAYOUT_QUER["kacheln"]
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     print(f"Editor-Testserver: http://127.0.0.1:{a.port}{HOOK}", flush=True)
     print(f"{len(OBJEKTE)} Objekte, Dateien aus {EDITOR}", flush=True)
-    print(f"Displaytyp {DISPLAY['typ']}: {DISPLAY['breite']} x {DISPLAY['hoehe']} ({DISPLAY['name']})", flush=True)
+    print(f"Displaytyp {DISPLAY['typ']}: {DISPLAY['breite']} x {DISPLAY['hoehe']} {DISPLAY['ausrichtung']} "
+          f"({DISPLAY['name']})", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

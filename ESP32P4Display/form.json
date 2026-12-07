@@ -9,9 +9,23 @@
                     "type": "Select",
                     "name": "Displaytyp",
                     "caption": "Displaytyp",
+                    "onChange": "IPS_RequestAction($id, 'DisplaytypGewaehlt', $Displaytyp);",
                     "options": [
+                        { "caption": "4 Zoll, 720 × 720 (ESP32-P4-WIFI6-Touch-LCD-4B)", "value": "lcd4b" },
                         { "caption": "5 Zoll, 720 × 1280 (ESP32-P4-WIFI6-Touch-LCD-5)", "value": "lcd5" },
-                        { "caption": "4 Zoll, 720 × 720 (ESP32-P4-WIFI6-Touch-LCD-4B)", "value": "lcd4b" }
+                        { "caption": "7 Zoll, 720 × 1280 (ESP32-P4-WIFI6-Touch-LCD-7)", "value": "lcd7" },
+                        { "caption": "8 Zoll, 800 × 1280 (ESP32-P4-WIFI6-Touch-LCD-8)", "value": "lcd8" },
+                        { "caption": "10,1 Zoll, 800 × 1280 (ESP32-P4-WIFI6-Touch-LCD-10.1)", "value": "lcd10" }
+                    ]
+                },
+                {
+                    "type": "Select",
+                    "name": "Ausrichtung",
+                    "caption": "Ausrichtung (nicht bei quadratischen Displays)",
+                    "options": [
+                        { "caption": "Standard des Displaytyps (4/5 Zoll hochkant, 7/8/10,1 Zoll quer)", "value": "" },
+                        { "caption": "Hochkant", "value": "hoch" },
+                        { "caption": "Quer (z. B. 1280 × 800)", "value": "quer" }
                     ]
                 },
                 {

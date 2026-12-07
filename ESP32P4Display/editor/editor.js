@@ -1,4 +1,4 @@
-/* Wanddisplay-Editor (ESP32-P4, 720 × 1280 oder 720 × 720 je nach Displaytyp) – reines JavaScript, keine Bibliotheken.
+/* Wanddisplay-Editor (ESP32-P4, Auflösung je nach Displaytyp und Ausrichtung, z. B. 720 × 1280, 720 × 720, 1280 × 800) – reines JavaScript, keine Bibliotheken.
    Gliederung: Konstanten · Hilfen · Geometrie (rein) · Symbole/Schrift · Zustand/Verlauf ·
    Vorschau · Seiten · Drag-and-drop · Bibliothek · Einstellungen · Symbol-Dialog · API · Start */
 'use strict';
@@ -8,8 +8,8 @@
 const API = location.pathname;
 // Auflösung kommt mit api=laden (display.breite/hoehe), bis dahin 5-Zoll-Display
 let DISPLAY_B = 720, DISPLAY_H = 1280;
-let displayTyp = 'lcd5', displayName = '';
-const DISPLAY_ZOLL = { lcd5: '5 Zoll', lcd4b: '4 Zoll' };
+let displayTyp = 'lcd5', displayName = '', displayZoll = '', displayQuer = false;
+const DISPLAY_ZOLL = { lcd4b: '4', lcd5: '5', lcd7: '7', lcd8: '8', lcd10: '10,1' };   // Rückfall ohne display.zoll
 const FARBE_KACHEL = 0x2a3038, FARBE_AKTIV = 0xf2b33d;
 const TEXT_HELL = '#e8eaed', TEXT_DUNKEL = '#1a1a1a';
 const MAX_SEITEN = 16, MAX_KACHELN = 512, MAX_TEXT = 47, MAX_VERLAUF = 100;
@@ -18,8 +18,10 @@ const ZEILE_TEXT = 1.219;   // Montserrat: (Ascent − Descent) / em
 const ZEILE_SYM = 1.043;    // Font Awesome Solid
 const KOPF_H = 10 + Math.round(28 * ZEILE_TEXT) + 10;
 const WERTE_INTERVALL = 10000;
-// Standardzoom: Seite ca. 520 px hoch (5 Zoll ≈ 41 %, 4 Zoll quadratisch ≈ 72 %)
-let ZOOM_STANDARD = 520 / DISPLAY_H;
+// Standardzoom: Seite höchstens ca. 520 px hoch und 760 px breit
+// (5 Zoll ≈ 41 %, 4 Zoll quadratisch ≈ 72 %, 10,1 Zoll quer 1280 × 800 ≈ 59 %)
+const standardZoom = () => Math.min(520 / DISPLAY_H, 760 / DISPLAY_B);
+let ZOOM_STANDARD = standardZoom();
 let ZOOM_STUFEN = zoomStufen();
 const BIB_VORSCHAU = 300;   // Bibliothekskachel: Display-Pixel (wird verkleinert)
 
@@ -82,12 +84,14 @@ function zoomStufen() {
   const s = [0.15, 0.2, 0.25, 0.3, 0.35, 0.5, 0.6, 0.75, 0.9, 1].filter((z) => Math.abs(z - ZOOM_STANDARD) > 0.01);
   return s.concat(ZOOM_STANDARD).sort((a, b) => a - b);
 }
-/** Zoom je Displaytyp merken (5 Zoll behält den bisherigen Schlüssel) */
+/** Zoom je Displaytyp und Ausrichtung merken (5 Zoll hochkant behält den bisherigen Schlüssel) */
 function zoomSchluessel() {
-  return displayTyp === 'lcd5' ? 'p4editor.zoom' : 'p4editor.zoom.' + (displayTyp || `${DISPLAY_B}x${DISPLAY_H}`);
+  if (displayTyp === 'lcd5' && !displayQuer) return 'p4editor.zoom';
+  return 'p4editor.zoom.' + (displayTyp || `${DISPLAY_B}x${DISPLAY_H}`) + (displayQuer ? '.quer' : '');
 }
-/** Displaytyp/Auflösung aus api=laden übernehmen (Rückfall 720 × 1280) */
-function displaySetzen(d) {
+/** Displaytyp/Auflösung aus api=laden übernehmen (Rückfall 720 × 1280); breite/hoehe sind bereits
+ *  nach der Ausrichtung getauscht (quer: breite > hoehe) */
+function displaySetzen(d, ausrichtung) {
   d = d && typeof d === 'object' ? d : {};
   const b = ganz(d.breite, 720), h = ganz(d.hoehe, 1280);
   const ok = b >= 200 && b <= 4096 && h >= 200 && h <= 4096;
@@ -95,16 +99,20 @@ function displaySetzen(d) {
   DISPLAY_H = ok ? h : 1280;
   displayTyp = typeof d.typ === 'string' && d.typ ? d.typ : (DISPLAY_B === 720 && DISPLAY_H === 1280 ? 'lcd5' : '');
   displayName = typeof d.name === 'string' ? d.name : '';
-  ZOOM_STANDARD = 520 / DISPLAY_H;
+  displayZoll = typeof d.zoll === 'string' || typeof d.zoll === 'number' ? String(d.zoll) : (DISPLAY_ZOLL[displayTyp] || '');
+  const a = typeof d.ausrichtung === 'string' ? d.ausrichtung : ausrichtung;
+  displayQuer = a === 'quer' || (a !== 'hoch' && DISPLAY_B > DISPLAY_H);
+  ZOOM_STANDARD = standardZoom();
   ZOOM_STUFEN = zoomStufen();
   ui.zoom = grenze(zahl(localStorage.getItem(zoomSchluessel()), ZOOM_STANDARD), 0.1, 1.5);
   document.documentElement.style.setProperty('--dv-b', DISPLAY_B + 'px');
   document.documentElement.style.setProperty('--dv-h', DISPLAY_H + 'px');
 }
-/** Kurzbezeichnung für den Kopf, z. B. „4 Zoll · 720 × 720“ */
+/** Kurzbezeichnung für den Kopf, z. B. „4 Zoll · 720 × 720“, „10,1 Zoll · 1280 × 800 quer“ */
 function displayText() {
-  const z = DISPLAY_ZOLL[displayTyp];
-  return (z ? z + ' · ' : '') + `${DISPLAY_B} × ${DISPLAY_H}`;
+  const z = displayZoll ? displayZoll + ' Zoll · ' : '';
+  const a = DISPLAY_B === DISPLAY_H ? '' : (displayQuer ? ' quer' : ' hoch');
+  return z + `${DISPLAY_B} × ${DISPLAY_H}` + a;
 }
 
 // ================================================================ Geometrie (reine Funktionen)
@@ -825,8 +833,8 @@ function zugBeginnen(e) {
   } else if (zug.art === 'bib') {
     zug.griff = { x: 0, y: 0 };
     zug.kachel = vorbelegung(zug.obj);
-    // Größe relativ zum Standardzoom (4 Zoll: Seite gleich hoch wie 5 Zoll → gleich großer Geist)
-    const groesse = Math.round(BIB_VORSCHAU * Math.max(ui.zoom * DISPLAY_H / 1280, 0.3));
+    // Größe relativ zum Standardzoom (bei Standardzoom gleich groß wie beim 5-Zoll-Display: 520/1280)
+    const groesse = Math.round(BIB_VORSCHAU * Math.max(ui.zoom / ZOOM_STANDARD * 520 / 1280, 0.3));
     const kl = bibKachelBild(zug.obj, BIB_VORSCHAU);
     kl.style.position = 'relative';
     const sk = groesse / BIB_VORSCHAU;
@@ -1561,7 +1569,7 @@ async function laden() {
     return;
   }
   const d = lay.value || {};
-  displaySetzen(d.display);
+  displaySetzen(d.display, d.ausrichtung);
   instanz = { id: 0, name: '', topic: '', ...(d.instanz || {}) };
   kopfTemp = d.kopf && d.kopf.temperatur ? String(d.kopf.temperatur) : '';
   zustand.seiten = (Array.isArray(d.seiten) ? d.seiten : []).slice(0, MAX_SEITEN).map(seiteNormal);

@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * Wanddisplay (ESP32-P4, 5" 720x1280 oder 4" 720x720, Eigenschaft "Displaytyp")
+ * Wanddisplay (ESP32-P4, 4"/5"/7"/8"/10,1", Eigenschaften "Displaytyp" und "Ausrichtung")
  *
  * Verbindet ein Wanddisplay über den MQTT-Server von IP-Symcon.
  *
@@ -26,11 +26,20 @@ class ESP32P4Display extends IPSModule
     /** Port der Symcon-Verwaltungskonsole / des WebServers fuer Hooks */
     private const SYMCON_PORT = 3777;
 
-    /** Unterstuetzte Displaytypen (Eigenschaft "Displaytyp"); Aufloesung fuer die Vorschau im Editor */
+    /**
+     * Unterstuetzte Displaytypen (Eigenschaft "Displaytyp"): native Panel-Aufloesung (wie BSP_LCD_H_RES/V_RES),
+     * Zoll als Text fuer die Anzeige, Standard-Ausrichtung (Eigenschaft "Ausrichtung" leer). Alle Panels sind
+     * nativ hochkant; lcd7/lcd8/lcd10 werden standardmaessig quer betrieben (1280 x 720 bzw. 1280 x 800).
+     */
     private const DISPLAY_TYPEN = [
-        'lcd5'  => ['breite' => 720, 'hoehe' => 1280, 'zoll' => 5, 'name' => 'ESP32-P4-WIFI6-Touch-LCD-5'],
-        'lcd4b' => ['breite' => 720, 'hoehe' => 720, 'zoll' => 4, 'name' => 'ESP32-P4-WIFI6-Touch-LCD-4B'],
+        'lcd5'  => ['breite' => 720, 'hoehe' => 1280, 'zoll' => '5', 'ausrichtung' => 'hoch', 'name' => 'ESP32-P4-WIFI6-Touch-LCD-5'],
+        'lcd4b' => ['breite' => 720, 'hoehe' => 720, 'zoll' => '4', 'ausrichtung' => 'hoch', 'name' => 'ESP32-P4-WIFI6-Touch-LCD-4B'],
+        'lcd7'  => ['breite' => 720, 'hoehe' => 1280, 'zoll' => '7', 'ausrichtung' => 'quer', 'name' => 'ESP32-P4-WIFI6-Touch-LCD-7'],
+        'lcd8'  => ['breite' => 800, 'hoehe' => 1280, 'zoll' => '8', 'ausrichtung' => 'quer', 'name' => 'ESP32-P4-WIFI6-Touch-LCD-8'],
+        'lcd10' => ['breite' => 800, 'hoehe' => 1280, 'zoll' => '10,1', 'ausrichtung' => 'quer', 'name' => 'ESP32-P4-WIFI6-Touch-LCD-10.1'],
     ];
+    /** Werte der Eigenschaft "Ausrichtung" ('' = Standard-Ausrichtung des Displaytyps) */
+    private const AUSRICHTUNGEN = ['hoch', 'quer'];
     private const DISPLAY_STANDARD = 'lcd5';
 
     /** Instanzstatus: Display meldet ein anderes Modell als eingestellt (siehe form.json "status") */
@@ -53,6 +62,7 @@ class ESP32P4Display extends IPSModule
 
         $this->RegisterPropertyString('Topic', 'wanddisplay/display1');
         $this->RegisterPropertyString('Displaytyp', self::DISPLAY_STANDARD);
+        $this->RegisterPropertyString('Ausrichtung', '');
         $this->RegisterPropertyBoolean('Latin1Datenfluss', true);
         $this->RegisterPropertyInteger('Timeout', 30);
         $this->RegisterPropertyInteger('HelligkeitAn', 100);
@@ -207,16 +217,17 @@ class ESP32P4Display extends IPSModule
         }
 
         $konfig = [
-            'v'       => 1,
-            'display' => $this->displayTyp(),
-            'anzeige' => [
+            'v'           => 1,
+            'display'     => $this->displayTyp(),
+            'ausrichtung' => $this->ausrichtung(),   // 'hoch' | 'quer' (quadratisch immer 'hoch')
+            'anzeige'     => [
                 'timeout'   => $this->ReadPropertyInteger('Timeout'),
                 'hell_an'   => $this->ReadPropertyInteger('HelligkeitAn'),
                 'hell_ruhe' => $this->ReadPropertyInteger('HelligkeitRuhe'),
                 'radar_cm'  => $this->ReadPropertyInteger('Radarweite'),
             ],
-            'seiten'  => $seiten,
-            'kacheln' => $kacheln,
+            'seiten'      => $seiten,
+            'kacheln'     => $kacheln,
         ];
         $this->veroeffentlichen('config', json_encode($konfig, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
@@ -245,6 +256,9 @@ class ESP32P4Display extends IPSModule
                 if (is_array($element) && ($element['name'] ?? '') === 'DisplayGemeldet') {
                     $element['caption'] = $text;
                 }
+                if (is_array($element) && ($element['name'] ?? '') === 'Ausrichtung') {
+                    $element['visible'] = !$this->istQuadratisch($this->displayTyp());
+                }
             }
             unset($element);
         }
@@ -252,30 +266,69 @@ class ESP32P4Display extends IPSModule
         return json_encode($form, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
-    // ------------------------------------------------------------------
-    // Displaytyp
+    /**
+     * Aktionen aus dem Konfigurationsformular (form.json):
+     * "DisplaytypGewaehlt" blendet die Ausrichtung bei quadratischen Displays aus.
+     */
+    public function RequestAction($Ident, $Value)
+    {
+        switch ($Ident) {
+            case 'DisplaytypGewaehlt':
+                $typ = is_scalar($Value) ? (string) $Value : '';
+                $this->UpdateFormField('Ausrichtung', 'visible', isset(self::DISPLAY_TYPEN[$typ]) ? !$this->istQuadratisch($typ) : true);
+                break;
+            default:
+                throw new Exception('Unbekannte Aktion: ' . $Ident);
+        }
+    }
 
-    /** Eingestellter Displaytyp ('lcd5' | 'lcd4b'); Unbekanntes -> Standard. */
+    // ------------------------------------------------------------------
+    // Displaytyp und Ausrichtung
+
+    /** Eingestellter Displaytyp (Schluessel aus DISPLAY_TYPEN); Unbekanntes -> Standard. */
     private function displayTyp(): string
     {
         $typ = $this->ReadPropertyString('Displaytyp');
         return isset(self::DISPLAY_TYPEN[$typ]) ? $typ : self::DISPLAY_STANDARD;
     }
 
-    /** Typ, Aufloesung und Name des eingestellten Displays (fuer den Editor). */
+    /** Quadratisches Panel (z. B. lcd4b): Ausrichtung ohne Wirkung. */
+    private function istQuadratisch(string $typ): bool
+    {
+        $d = self::DISPLAY_TYPEN[$typ] ?? null;
+        return $d !== null && $d['breite'] === $d['hoehe'];
+    }
+
+    /** Wirksame Ausrichtung 'hoch' | 'quer'; leer/unbekannt -> Standard des Typs, quadratisch immer 'hoch'. */
+    private function ausrichtung(): string
+    {
+        $typ = $this->displayTyp();
+        if ($this->istQuadratisch($typ)) {
+            return 'hoch';
+        }
+        $wert = $this->ReadPropertyString('Ausrichtung');
+        return in_array($wert, self::AUSRICHTUNGEN, true) ? $wert : self::DISPLAY_TYPEN[$typ]['ausrichtung'];
+    }
+
+    /** Typ, wirksame Aufloesung (nach Ausrichtung), Ausrichtung, Zoll und Name (fuer den Editor). */
     private function displayDaten(): array
     {
         $typ = $this->displayTyp();
         $d = self::DISPLAY_TYPEN[$typ];
+        $kurz = min($d['breite'], $d['hoehe']);
+        $lang = max($d['breite'], $d['hoehe']);
+        $quer = $this->ausrichtung() === 'quer';
         return [
-            'typ'    => $typ,
-            'breite' => $d['breite'],
-            'hoehe'  => $d['hoehe'],
-            'name'   => $d['name'],
+            'typ'         => $typ,
+            'breite'      => $quer ? $lang : $kurz,
+            'hoehe'       => $quer ? $kurz : $lang,
+            'ausrichtung' => $quer ? 'quer' : 'hoch',
+            'zoll'        => $d['zoll'],
+            'name'        => $d['name'],
         ];
     }
 
-    /** Kurzbezeichnung, z. B. "4 Zoll, 720 × 720 (lcd4b)"; unbekannt -> nur Kennung. */
+    /** Kurzbezeichnung (native Aufloesung), z. B. "10,1 Zoll, 800 × 1280 (lcd10)"; unbekannt -> nur Kennung. */
     private function displayBezeichnung(string $typ): string
     {
         if (!isset(self::DISPLAY_TYPEN[$typ])) {
@@ -905,16 +958,18 @@ class ESP32P4Display extends IPSModule
             ];
         }
 
+        $display = $this->displayDaten();
         return [
-            'instanz' => [
+            'instanz'     => [
                 'id'    => $this->InstanceID,
                 'name'  => IPS_GetName($this->InstanceID),
                 'topic' => $this->ReadPropertyString('Topic'),
             ],
-            'display' => $this->displayDaten(),
-            'kopf'    => ['temperatur' => $temperatur],
-            'seiten'  => $seiten,
-            'kacheln' => $kacheln,
+            'display'     => $display,
+            'ausrichtung' => $display['ausrichtung'],
+            'kopf'        => ['temperatur' => $temperatur],
+            'seiten'      => $seiten,
+            'kacheln'     => $kacheln,
         ];
     }
 

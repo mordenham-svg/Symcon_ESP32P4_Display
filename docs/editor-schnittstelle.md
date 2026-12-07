@@ -29,7 +29,9 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
 ```json
 {
   "instanz": {"id": 12345, "name": "Wanddisplay Flur", "topic": "wanddisplay/display1"},
-  "display": {"typ": "lcd5", "breite": 720, "hoehe": 1280, "name": "ESP32-P4-WIFI6-Touch-LCD-5"},
+  "display": {"typ": "lcd10", "breite": 1280, "hoehe": 800, "ausrichtung": "quer", "zoll": "10,1",
+              "name": "ESP32-P4-WIFI6-Touch-LCD-10.1"},
+  "ausrichtung": "quer",
   "kopf":    {"temperatur": "21,5 °C"},
   "seiten":  [{"name": "Start", "spalten": 2, "zeilen": 3}],
   "kacheln": [{
@@ -43,14 +45,26 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
 }
 ```
 
-- `display`: eingestellter Displaytyp (Instanz-Eigenschaft `Displaytyp`), daraus die Auflösung der Vorschau:
+- `display`: eingestellter Displaytyp (Instanz-Eigenschaft `Displaytyp`) und Ausrichtung (Eigenschaft `Ausrichtung`),
+  daraus die Auflösung der Vorschau. `breite`/`hoehe` sind die **wirksamen** Maße, also nach der Ausrichtung
+  getauscht (quer: `breite` > `hoehe`). Alle Panels sind nativ hochkant (Panel-Auflösung = `BSP_LCD_H_RES` × `BSP_LCD_V_RES`
+  der Waveshare-BSPs):
 
-  | `typ` | Display | `breite` × `hoehe` | `name` |
-  |---|---|---|---|
-  | `lcd5` (Standard) | 5 Zoll, hochkant | 720 × 1280 | `ESP32-P4-WIFI6-Touch-LCD-5` |
-  | `lcd4b` | 4 Zoll, quadratisch | 720 × 720 | `ESP32-P4-WIFI6-Touch-LCD-4B` |
+  | `typ` | Display | Panel (nativ) | Standard-Ausrichtung | wirksam bei Standard | `name` |
+  |---|---|---|---|---|---|
+  | `lcd5` (Standard) | 5 Zoll | 720 × 1280 | `hoch` | 720 × 1280 | `ESP32-P4-WIFI6-Touch-LCD-5` |
+  | `lcd4b` | 4 Zoll, quadratisch | 720 × 720 | – (immer `hoch`) | 720 × 720 | `ESP32-P4-WIFI6-Touch-LCD-4B` |
+  | `lcd7` | 7 Zoll | 720 × 1280 | `quer` | 1280 × 720 | `ESP32-P4-WIFI6-Touch-LCD-7` |
+  | `lcd8` | 8 Zoll | 800 × 1280 | `quer` | 1280 × 800 | `ESP32-P4-WIFI6-Touch-LCD-8` |
+  | `lcd10` | 10,1 Zoll | 800 × 1280 | `quer` | 1280 × 800 | `ESP32-P4-WIFI6-Touch-LCD-10.1` |
 
-  Fehlt `display` oder sind die Werte ungültig, nimmt der Editor 720 × 1280. Standardzoom: Seite ca. 520 px hoch.
+  Eigenschaft `Ausrichtung`: `""` = Standard des Typs, `"hoch"`, `"quer"`. Bei quadratischen Displays ohne Wirkung
+  (im Formular ausgeblendet, gemeldet wird `"hoch"`). `display.ausrichtung` (zusätzlich auch oben als `ausrichtung`)
+  ist immer `"hoch"` oder `"quer"`; `display.zoll` ist Text für die Anzeige (`"10,1"`).
+  Fehlt `display` oder sind die Werte ungültig, nimmt der Editor 720 × 1280. Fehlt `ausrichtung`, gilt `quer`, wenn `breite` > `hoehe`.
+  Standardzoom: min(520 / `hoehe`, 760 / `breite`) – Seite höchstens ca. 520 px hoch und 760 px breit
+  (5 Zoll ≈ 41 %, 4 Zoll ≈ 72 %, 1280 × 800 quer ≈ 59 %); der Zoom wird je Typ und Ausrichtung gemerkt.
+  Kopfanzeige im Editor z. B. „10,1 Zoll · 1280 × 800 quer“.
 - `typ` (Kachel): `schalter` | `taster` | `dimmer` | `anzeige`
 - `farbe`, `farbe_aktiv`: Ganzzahl `0xRRGGBB`, `-1` = Standard (Kachel `#2a3038`, aktiv `#f2b33d`)
 - Grenzen: 1–16 Seiten, Raster je Seite 2–8 Spalten × 2–8 Zeilen, Kachel muss ganz im Raster liegen, Kacheln einer Seite dürfen sich nicht überlappen, höchstens 512 Kacheln.
@@ -60,7 +74,10 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
 
 ## MQTT: Displaytyp in `config` und `hallo`
 
-- `<topic>/config` (Symcon → Display) enthält zusätzlich `"display": "lcd5" | "lcd4b"` (eingestellter Typ; die Firmware ignoriert unbekannte Felder).
+- `<topic>/config` (Symcon → Display) enthält zusätzlich `"display": "lcd5" | "lcd4b" | "lcd7" | "lcd8" | "lcd10"` (eingestellter Typ)
+  und `"ausrichtung": "hoch" | "quer"` (wirksame Ausrichtung, Standard je Typ siehe Tabelle oben; quadratisch immer `"hoch"`).
+  Bei `"quer"` dreht die Firmware die Anzeige (und die Touch-Koordinaten) um 90°; das Raster rechnet dann mit Breite > Höhe.
+  Ältere Firmware ignoriert unbekannte Felder.
 - `<topic>/hallo` (Display → Symcon): Nutzlast künftig JSON `{"modell":"lcd4b","version":"1.4.0"}`; ältere Firmware schickt nichts oder Text – das bleibt gültig (Modell dann unbekannt, keine Prüfung).
   Das Modul speichert Modell, Version und Zeit im Attribut `DisplayGemeldet` und zeigt sie im Konfigurationsformular.
   Weicht ein gemeldetes Modell vom eingestellten `Displaytyp` ab: Debug-Ausgabe, Warnung im Meldungsfenster, Instanzstatus 201
@@ -117,11 +134,20 @@ Schriften für die Vorschau: `ESP32P4Display/editor/schriften/Montserrat-Medium.
 
 ## Vorschau = Display (Regeln aus `firmware/main/ui.c`)
 
-- Display 720 × 1280 px (`lcd5`) bzw. 720 × 720 px (`lcd4b`), Hintergrund `#101418`; alle folgenden Regeln gelten für beide Typen gleich (Breite jeweils 720, daher gleiche Schriften)
+- Display mit wirksamer Breite × Höhe (siehe Tabelle oben, z. B. 720 × 1280, 720 × 720, 1280 × 800 quer), Hintergrund `#101418`; alle folgenden Regeln gelten für alle Typen und Ausrichtungen gleich (Pixelmaße, nicht skaliert)
 - Seite: Innenabstand 20 px; oben Kopfzeile (Innenabstand oben/unten 10 px, Schrift Montserrat 28 px, Farbe `#e8eaed`): links „Name  n/N“ (nur „Name“, wenn nur eine Seite), rechts Temperatur (Symbol `temperature-half` + Text, falls vorhanden), Uhrzeit HH:MM, WLAN-Symbol (FA `wifi`, U+F1EB), Abstand 24 px
 - 12 px zwischen Kopfzeile und Raster; Raster füllt den Rest (Breite − 2 × 20, Höhe bis 20 px über dem unteren Rand), Spalten/Zeilen gleich groß, Lücke 16 px (8 px, wenn Spalten > 5 oder Zeilen > 5)
 - Kachel: Radius 28 px, Innenabstand 8 px, senkrecht gleichmäßig verteilt (space-evenly), zentriert, von oben: Beschriftung (falls Text), Symbol (falls vorhanden), Zustand (außer bei `taster`; ohne Wert „--“)
 - Schriften nach `n = max(spalten, zeilen)`: n≤2 Symbol 72 / Zustand 40 / Beschriftung max 44; n≤3 60/32/40; n≤4 44/28/32; n≤6 30/22/24; sonst 22/16/20
+  (unabhängig von der Auflösung; breitere Displays ergeben nur breitere Kacheln. Bei nur 720 px Höhe – `lcd4b`, `lcd7` quer – und ≥ 6 Zeilen wird es eng:
+  die Beschriftung fällt auf 14 px, die Kachel schneidet Überstand ab)
 - Beschriftung: größte Stufe aus 44, 40, 36, 32, 28, 24, 22, 20, 18, 16, 14 (≤ max), die einzeilig in die Breite passt, oder – wenn der Text ein Leerzeichen enthält – zweizeilig; Höhe = Kachelinnenhöhe minus Zeilenhöhe Symbol und Zustand minus 2 × 4 px
 - Farben: Kachel `farbe` (Standard `#2a3038`); **aktiv** (Hintergrund `farbe_aktiv`, Standard `#f2b33d`), wenn Wert `an` und typ `schalter` oder `dimmer`. Textfarbe: `#1a1a1a`, wenn (R·299+G·587+B·114)/1000 > 150, sonst `#e8eaed`
 - Symbol: wenn `an` und `symbol_aktiv` gesetzt → `symbol_aktiv`, sonst `symbol` (ist nur `symbol_aktiv` gesetzt, dieses)
+
+## Testserver
+
+`python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW] [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]`
+liefert `display`/`ausrichtung` wie das Modul. Ohne `--quer`/`--hoch` gilt die Standard-Ausrichtung des Typs;
+quer gibt es ein eigenes Beispiel-Layout (Raster 4 × 3, 5 × 3, 4 × 2), `lcd4b` hat ein eigenes, sonst das 5-Zoll-Layout.
+`--quer`/`--hoch` sind bei `lcd4b` nicht erlaubt.

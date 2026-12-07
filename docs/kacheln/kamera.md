@@ -1,10 +1,24 @@
 # Entwurf: Kamera-Kachel (`kamera`)
 
-Planung für eine Kamera-Kachel auf beiden Displays (ESP32-P4-WIFI6-Touch-LCD-5, 720 × 1280, und -4B, 720 × 720). Ergänzt `docs/konzept-editor.md` (Abschnitt 6 „Später/optional: Kamera“, Abschnitt 7 „Kamera live 8–15 Tage“) und hält sich an `docs/editor-schnittstelle.md` (Felder 0-basiert, unbekannte Felder werden ignoriert, `v` bleibt 1).
+Planung für eine Kamera-Kachel auf allen Displaytypen (ESP32-P4-WIFI6-Touch-LCD-5, 720 × 1280, -4B, 720 × 720, und die größeren LCD-X-Displays lcd7/lcd8/lcd10, siehe [../displaytypen.md](../displaytypen.md)). Ergänzt `docs/konzept-editor.md` (Abschnitt 6 „Später/optional: Kamera“, Abschnitt 7 „Kamera live 8–15 Tage“) und hält sich an `docs/editor-schnittstelle.md` (Felder 0-basiert, unbekannte Felder werden ignoriert, `v` bleibt 1).
 
 Kennzeichnung: **„zu prüfen“** = nicht verifiziert oder von Hardware, Firmware-Version oder Kameramodell abhängig.
 
 Grundsatz wie bei den Energiekacheln: **Symcon holt, skaliert und schützt – das Display lädt nur fertige JPEGs und zeigt sie an.** Zugangsdaten der Kameras verlassen Symcon (bzw. den Stream-Umsetzer, siehe 4.3) nie.
+
+---
+
+## Entscheidung des Nutzers: RTSP
+
+Stand 7.12.2026: Die Kameras liefern einen „normalen Stream“ per **RTSP** (vermutlich H.264; H.265 ist zu prüfen). Eine Snapshot-URL ist **nicht bekannt**. Folgen:
+
+- **go2rtc als Brücke (Voraussetzung):** Der P4 dekodiert H.264 nur in Software (ca. 720p bei 10 fps), H.265 gar nicht, und das WLAN über den C6 ist begrenzt. RTSP geht deshalb nicht direkt ans Display, sondern an **go2rtc** im Heimnetz (Docker oder Windows-Dienst). go2rtc holt jeden Stream einmal und liefert
+  - **Standbild** über die Snapshot-API (`api/frame.jpeg?src=<name>&width=…`; alternativ ffmpeg-Aufruf im Modul) – ersetzt die unbekannte Snapshot-URL (Stufe 1),
+  - **Live** als MJPEG (`api/stream.mjpeg?src=<name>`, Stufe 2).
+- **Konfiguration:** Die RTSP-URL (mit Benutzer und Passwort) steht **nur in go2rtc bzw. in Symcon** (Kameraliste im Modul, Quelle `go2rtc`), **nie auf dem Display** und nie in `config`. Das Display kennt nur den Symcon-Hook und den go2rtc-Namen.
+- **Quelle in der Kameraliste (5.1):** Standard wird `go2rtc`; die Quellen `url` (Snapshot) und `medium` (Image Grabber) bleiben als Alternative für Kameras mit Snapshot-Adresse.
+- **Stufe 3 (RTSP direkt am Display)** bleibt nicht empfohlen; für die großen Displays (lcd7/lcd8/lcd10) mit Software-H.264 ggf. später prüfen.
+- **Offen:** Kameramodelle und RTSP-Adressen (Haupt-/Unterstream, Codec), ob go2rtc im Heimnetz in Ordnung ist (Annahme: ja), wo es läuft.
 
 ---
 
@@ -130,7 +144,7 @@ Kamera ──(Snapshot/MJPEG/RTSP, mit Zugangsdaten)──► Symcon-Modul „Wa
 
 **Ablauf**
 
-1. Das Modul kennt eine Kameraliste (5.1). Für jede Kamera gibt es einen Abruf: Snapshot-URL mit Zugangsdaten **oder** Medienobjekt (Image Grabber) per `IPS_GetMediaContent`.
+1. Das Modul kennt eine Kameraliste (5.1). Für jede Kamera gibt es einen Abruf: **go2rtc-Einzelbild (`frame.jpeg`, aus dem RTSP-Stream; Standard laut Entscheidung)**, Snapshot-URL mit Zugangsdaten **oder** Medienobjekt (Image Grabber) per `IPS_GetMediaContent`.
 2. Das Display ruft für eine **sichtbare** Kachel im eingestellten Intervall `GET http://<symcon>:3777/hook/wanddisplay/<instanz>/kamera/<k>?b=<breite>&h=<hoehe>&modus=fuellen` ab (Token im Header, 5.3).
 3. Das Modul holt das Bild (bzw. nimmt das Bild aus dem Cache, wenn jünger als `cache_s`), skaliert/beschneidet mit GD auf genau `b × h`, speichert Baseline-JPEG Qualität 70–80 und liefert es mit `Content-Type: image/jpeg`, `Content-Length`, `ETag`/`Last-Modified`.
 4. Das Display dekodiert per HW-JPEG in den hinteren Puffer und tauscht.
@@ -187,7 +201,7 @@ Das Modul gibt dem Display bei c) nur `http://<go2rtc>:1984/api/stream.mjpeg?src
 | Ton | AAC/G.711 zusätzlich |
 | Nutzen | Bitrate 1–2 Mbit/s statt 3–6 → WLAN entlastet; aber Oberfläche wird zäh, Wärme/Strom steigen |
 
-**Bewertung:** Machbar, aber teuer und riskant. Gleiches Ergebnis für den Nutzer liefert **go2rtc (Stufe 2c)** ohne Firmware-Aufwand. Stufe 3 nur, wenn ein Server im Haus ausgeschlossen ist.
+**Bewertung:** Machbar, aber teuer und riskant. Gleiches Ergebnis für den Nutzer liefert **go2rtc (Stufe 2c)** ohne Firmware-Aufwand. Stufe 3 nur, wenn ein Server im Haus ausgeschlossen ist. Da die Quelle RTSP ist (Entscheidung oben), ist go2rtc ohnehin vorgesehen; Stufe 3 bleibt nicht empfohlen und wird höchstens für die großen LCD-X-Displays später geprüft.
 
 ### 4.4 Bildschirm wecken bei Klingeln
 
@@ -204,7 +218,7 @@ Das Modul gibt dem Display bei c) nur `http://<go2rtc>:1984/api/stream.mjpeg?src
 | Feld | Typ | Beispiel | Hinweis |
 |---|---|---|---|
 | `name` | Text | „Haustür“ | Anzeige auf Kachel/Karte |
-| `quelle` | Auswahl | `url` / `medium` / `go2rtc` | |
+| `quelle` | Auswahl | `url` / `medium` / `go2rtc` | Standard `go2rtc` (RTSP-Entscheidung); die RTSP-URL steht in go2rtc, nicht im Display |
 | `url` | Text | `http://192.168.1.50/bha-api/image.cgi` | nur bei `url` |
 | `benutzer`, `passwort` | Text/Passwort | | bleibt in Symcon |
 | `auth` | Auswahl | `keine` / `basic` / `digest` / `in_url` | Reolink: `in_url` |
@@ -316,12 +330,14 @@ Firmware: Topics `kamera/#` in `mqtt_anbindung.c` beim Verbinden zusätzlich abo
 | Speicherfragmentierung bei häufigem Seitenwechsel | Abstürze nach Tagen | feste Puffer-Pools, Langzeittest |
 | Sicherheit: unverschlüsseltes LAN, Token im Broker | Mitlesen im LAN | Broker-Anmeldung, Kamera-VLAN, kein Port nach außen |
 | Kamera-APIs je Firmware anders (Hikvision, UniFi) | Einrichtungsaufwand | Image Grabber oder go2rtc als einheitliche Quelle |
+| go2rtc fällt aus oder läuft nicht (Voraussetzung wegen RTSP) | Kamerakachel ohne Bild | Dienst/Container mit automatischem Neustart; Kachel zeigt „Kamera nicht erreichbar“ |
 
 ### 6.3 Empfehlung
 
-1. **Stufe 1 umsetzen** (Standbild per HTTP vom Symcon-Hook, MQTT nur Steuerung). Klein, sicher, sofort nützlich, nutzt vorhandene Image-Grabber.
-2. **Stufe 2 mit go2rtc** als empfohlenem Live-Weg, „Schnellbild“ (2–4 fps über den Hook) als Rückfall ohne Zusatzsoftware. Vorher WLAN-Durchsatz am echten Gerät messen.
-3. **Stufe 3 nicht einplanen**; nur wenn kein Server für go2rtc möglich ist und H.264-Unterstreams vorhanden sind.
+0. **go2rtc einrichten** (Voraussetzung wegen RTSP): RTSP-Streams der Kameras eintragen, `frame.jpeg` und `stream.mjpeg` im Browser testen.
+1. **Stufe 1 umsetzen** (Standbild per HTTP vom Symcon-Hook, Bildquelle go2rtc `frame.jpeg`, MQTT nur Steuerung). Klein, sicher, sofort nützlich.
+2. **Stufe 2 mit go2rtc** als Live-Weg (MJPEG aus RTSP); „Schnellbild“ (2–4 fps über den Hook) bleibt Rückfall. Vorher WLAN-Durchsatz am echten Gerät messen.
+3. **Stufe 3 nicht einplanen**; für die großen Displays (LCD-X) später ggf. prüfen, nur wenn H.264-Unterstreams vorhanden sind.
 4. Reihenfolge im Konzept: nach Etappe 4 (Kachelsatz), da die Karten-/Weck-Logik aus Etappe 1 vorausgesetzt wird.
 
 ---

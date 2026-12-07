@@ -1,6 +1,6 @@
 # Konzept: Editor und Ausbau des Wanddisplays (nach dem Vorbild von Tessera)
 
-Stand: 7. Dezember 2026 · Status: Entwurf zur Abstimmung (ergänzt um Wetter, Energiefluss, Aufwand und die Vorgaben vom 7.12.: alles im Symcon-Modul, bis ca. 50 Displays, nur Heimnetz, Stil der Symcon-Konsole; zwei Displaytypen und Energie-Dashboard nach Vorlage)
+Stand: 7. Dezember 2026 · Status: Entwurf zur Abstimmung (ergänzt um Wetter, Energiefluss, Aufwand und die Vorgaben vom 7.12.: alles im Symcon-Modul, bis ca. 50 Displays, nur Heimnetz, Stil der Symcon-Konsole; mehrere Displaytypen und Energie-Dashboard nach Vorlage; Antworten vom 7.12.: Kamera per RTSP, Kalender nur lesen, Medien Sonos + Spotify, zusätzlich die Displayfamilie LCD-X mit 7"/8"/10,1")
 
 ## 1. Ziel
 
@@ -14,7 +14,7 @@ Was heute schon funktioniert:
 
 | Bereich | Stand |
 |---|---|
-| Firmware | ESP-IDF + LVGL auf dem ESP32-P4 (heute nur das 5"-Display, 720 × 1280; ein zweiter Typ kommt, siehe 5.4), Radar LD2410C, Einrichtungsseite am Display, Kopfzeile mit WLAN/Uhr/Temperatur, Update-Webseite mit Rückfallschutz |
+| Firmware | ESP-IDF + LVGL auf dem ESP32-P4 (heute nur das 5"-Display, 720 × 1280; weitere Displaytypen kommen, siehe 5.4 und [displaytypen.md](displaytypen.md)), Radar LD2410C, Einrichtungsseite am Display, Kopfzeile mit WLAN/Uhr/Temperatur, Update-Webseite mit Rückfallschutz |
 | Raster | Jede Seite hat 2–8 Spalten × 2–8 Zeilen, jede Kachel Position (`x`, `y`) und Größe (`b`, `h`) – **Kachelgrößen gibt es also schon** |
 | Kacheltypen | `schalter`, `taster`, `dimmer` (Klick = Regler, Doppelklick = 0/100), `anzeige`; je zwei Symbole (normal/aktiv) und zwei Farben |
 | Symcon-Modul | Eigenschaften `Seiten` und `Kacheln` als Listen im Formular, sendet `config` per MQTT, beobachtet Variablen und sendet `wert/<id>`, führt `aktion/<id>` aus |
@@ -72,8 +72,8 @@ Daraus ergeben sich zwei Varianten, die sich kombinieren lassen:
 
 ```
 ┌──────────────┬───────────────────────────┬──────────────────┐
-│ Seiten       │   Vorschau (720×1280 oder │ Eigenschaften    │
-│  ▸ Start     │   720×720, maßstabsgetr.) │ der Kachel       │
+│ Seiten       │   Vorschau (je Displaytyp │ Eigenschaften    │
+│  ▸ Start     │   und Ausrichtung, maßst.)│ der Kachel       │
 │  ▸ Licht     │  ┌─────┬─────┐            │  Typ   [Dimmer▾] │
 │  ▸ Rollos    │  │Decke│Stehl│            │  Text  [Decke  ] │
 │  + Seite     │  ├─────┴─────┤            │  Variable [🔍  ] │
@@ -132,7 +132,7 @@ Wie bei Tessera zeigt eine Kachel mehr, je größer sie ist: Licht 1 × 1 nur Sc
 ### 5.1 Automatisch finden
 
 - Die Firmware erweitert die Nachricht `hallo` um Angaben zum Gerät:
-  `{"name":"Wanddisplay","version":"…","ip":"192.168.2.213","mac":"…","modell":"lcd5"}` (`"lcd5"` oder `"lcd4b"`, siehe 5.4).
+  `{"name":"Wanddisplay","version":"…","ip":"192.168.2.213","mac":"…","modell":"lcd5"}` (`"lcd5"`, `"lcd4b"`, `"lcd7"`, `"lcd8"` oder `"lcd10"`, siehe 5.4).
 - Neues Modul **Wanddisplay-Konfigurator** (Symcon-Konfigurator) abonniert `wanddisplay/+/hallo` und listet alle Displays mit Topic, IP, Version und ob schon eine Instanz existiert; „Erstellen“ legt die Wanddisplay-Instanz mit passendem Topic an.
 
 ### 5.2 Viele Displays (bis ca. 50, ohne feste Grenze)
@@ -149,9 +149,22 @@ Wie bei Tessera zeigt eine Kachel mehr, je größer sie ist: Licht 1 × 1 nur Sc
 - Das Modul sendet die `.bin` per HTTP an `http://<ip>/update` (die Schnittstelle gibt es schon) und zeigt das Ergebnis; nach dem Neustart meldet `hallo` die neue Version. Das Modul prüft vorher, dass die Datei zum `modell` des Displays passt (5.4).
 - Im Konfigurator: Versionen aller Displays auf einen Blick, „alle aktualisieren“ – nacheinander, damit nicht 50 Displays gleichzeitig neu starten.
 
-### 5.4 Zwei Displaytypen
+### 5.4 Displaytypen
 
-**Entscheidung (7.12.):** Es gibt zwei Displays, beide mit ESP32-P4.
+**Entscheidung (7.12.):** Es gibt zwei Boards mit ESP32-P4 (LCD-5 und LCD-4B, Tabelle unten) und zusätzlich die Familie **ESP32-P4-WIFI6-Touch-LCD-X** mit 7", 8" und 10,1" (Kennungen `lcd7`, `lcd8`, `lcd10`; <https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-X>). Die LCD-X-Boards haben dieselbe Plattform (ESP32-P4, C6-WLAN, 32 MB PSRAM, 40-Pin-Leiste, MIPI-CSI), aber größere Displays. Alle drei Panels sind nativ hochkant: 7" 720 × 1280 (ILI9881C), 8" und 10,1" 800 × 1280 (JD9365); eine gemeinsame Hauptplatine, ein gemeinsames BSP `waveshare/esp32_p4_wifi6_touch_lcd_x` (Größe per Kconfig). Achtung: das BSP verlangt ESP-IDF ≥ 5.5 (wir nutzen 5.4) – entweder IDF-Wechsel oder Treiber direkt einbinden. Details je Typ in [displaytypen.md](displaytypen.md).
+
+| Kennung | Anzeige | Ausrichtung |
+|---|---|---|
+| `lcd5` | 5", 720 × 1280 | hoch |
+| `lcd4b` | 4", 720 × 720 | quadratisch |
+| `lcd7` | 7", 720 × 1280 | Standard quer (1280 × 720) |
+| `lcd8` | 8", 800 × 1280 | Standard quer (1280 × 800) |
+| `lcd10` | 10,1", 800 × 1280 | Standard quer (1280 × 800) |
+
+- **Ausrichtung hoch/quer** ist eine Eigenschaft je Display (nicht je Typ): Die großen Displays werden teils quer genutzt. Der Editor zeigt die Vorschau im Querformat, das Raster gilt für die gedrehte Fläche; die Firmware dreht Anzeige und Touch per LVGL-Softwaredrehung (PPA-Beschleunigung zu prüfen, siehe displaytypen.md).
+- **Gehäuse:** Die großen Displays haben M2.5-Gewinde auf der Rückseite; Befestigung über Wand- oder Tischhalter (Details in displaytypen.md).
+
+Die folgende Tabelle gilt für die beiden bisherigen Boards:
 
 | | **ESP32-P4-WIFI6-Touch-LCD-5** (vorhanden) | **ESP32-P4-WIFI6-Touch-LCD-4B** (neu) |
 |---|---|---|
@@ -171,13 +184,13 @@ Wie bei Tessera zeigt eine Kachel mehr, je größer sie ist: Licht 1 × 1 nur Sc
 
 **Konsequenzen**
 
-- **Eine Firmware-Quelle, zwei Build-Varianten.** Eine Kconfig-Auswahl „Board“ legt BSP, Auflösung und Radar-Standardpins fest (Pins bleiben in der Einrichtungsseite änderbar). Ergebnis sind zwei `.bin`-Dateien.
+- **Eine Firmware-Quelle, mehrere Build-Varianten.** Eine Kconfig-Auswahl „Board“ legt BSP, Auflösung und Radar-Standardpins fest (Pins bleiben in der Einrichtungsseite änderbar). Ergebnis ist je Board eine `.bin`-Datei (lcd5, lcd4b, lcd7, lcd8, lcd10).
 - **OTA prüft das Board:** Die Update-Schnittstelle lehnt eine Datei ab, die nicht zum Board passt (Kennung im Image, Abgleich mit `modell`); das Modul prüft zusätzlich vor dem Senden (5.3).
-- **Modul:** neue Eigenschaft „Displaytyp“ (`lcd5` / `lcd4b`), vorbelegt aus dem `hallo` des Displays bzw. vom Konfigurator beim Anlegen.
-- **Editor:** Vorschau in 720 × 1280 bzw. 720 × 720. Raster bleibt 2–8 × 2–8. Die Schriftstufen gelten für beide Typen, weil die Breite gleich ist (720).
+- **Modul:** neue Eigenschaften „Displaytyp“ (`lcd5` / `lcd4b` / `lcd7` / `lcd8` / `lcd10`), vorbelegt aus dem `hallo` des Displays bzw. vom Konfigurator beim Anlegen, und „Ausrichtung“ (hoch / quer).
+- **Editor:** Vorschau in der Auflösung des Displaytyps (720 × 1280, 720 × 720, bei den großen Displays je nach Ausrichtung auch quer). Raster bleibt 2–8 × 2–8; bei den großen Displays ist ein größeres Raster zu prüfen. Die Schriftstufen gelten für lcd5/lcd4b, weil die Breite gleich ist (720); für die großen Displays sind eigene Stufen zu prüfen.
 - **Kacheln:** Größenregeln (4.6, Abschnitt 6) gelten je Zellgröße; auf dem quadratischen Display sind die Zellen bei gleichem Raster niedriger. Reicht der Platz nicht, zeigt die Kachel die kleinere Darstellung (siehe 6.2).
 - **Vorlagen/Seiten** lassen sich nur zwischen gleichen Typen 1:1 kopieren; bei unterschiedlichem Typ erscheint ein Hinweis, dass Raster und Positionen geprüft werden müssen.
-- **Gehäuse:** Der 4B braucht ein eigenes Gehäuse bzw. einen Rahmen (später).
+- **Gehäuse:** Der 4B braucht ein eigenes Gehäuse bzw. einen Rahmen (später); die großen Displays nutzen die M2.5-Gewinde (siehe oben).
 
 ## 6. Baustein 3 – Kacheltypen
 
@@ -293,15 +306,16 @@ Aus der Auswertung aller Tessera-Kacheltypen ([kacheln/steuerung.md](kacheln/ste
 ### 6.4 Kamera und Kalender
 
 **Kamera** ([kacheln/kamera.md](kacheln/kamera.md)):
-- **Stufe 1 – Standbild:** Das Modul holt den Snapshot der Kamera, verkleinert ihn (PHP-GD) auf Kachelgröße und stellt ihn über den WebHook bereit; das Display lädt ihn per HTTP alle 5–30 s, nur solange die Seite sichtbar ist. MQTT nur für Steuerung, nicht für Bilder. Zugangsdaten der Kameras bleiben in Symcon. 6–9 Tage.
-- **Stufe 2 – Klingel und live:** Ein Symcon-Ereignis (Türklingel) schickt `kamera/zeige`; das Display wacht auf und zeigt die Kamera ca. 60 s im Vollbild als MJPEG. Für flüssige Bilder empfohlen: **go2rtc** im Heimnetz als Umsetzer (RTSP → MJPEG); über den Symcon-Hook allein nur ca. 2–4 Bilder/s. 6–9 Tage.
-- **Stufe 3 – RTSP/H.264 direkt am Display:** nicht empfohlen (P4 dekodiert H.264 nur in Software, H.265 gar nicht; WLAN über den C6 ca. 30 Mbit/s).
+- **Entscheidung (7.12.): Quelle ist RTSP** („normaler Stream“; die Kameras liefern vermutlich H.264, eine Snapshot-URL ist unbekannt). Weil der P4 H.264 nur in Software dekodiert und das WLAN begrenzt ist, geht RTSP **nicht direkt ans Display**, sondern über **go2rtc** im Heimnetz (Docker oder Windows-Dienst). Annahme: go2rtc ist damit **Voraussetzung für die Kamera** (offene Frage 5 in Abschnitt 9). RTSP-Adressen und Zugangsdaten stehen nur in go2rtc bzw. Symcon, nie am Display.
+- **Stufe 1 – Standbild:** go2rtc liefert aus dem RTSP-Stream das Einzelbild (Snapshot-API `frame.jpeg`; alternativ ffmpeg). Das Modul holt es, verkleinert es (PHP-GD) auf Kachelgröße und stellt es über den WebHook bereit; das Display lädt es per HTTP alle 5–30 s, nur solange die Seite sichtbar ist. MQTT nur für Steuerung, nicht für Bilder. 6–9 Tage.
+- **Stufe 2 – Klingel und live:** Ein Symcon-Ereignis (Türklingel) schickt `kamera/zeige`; das Display wacht auf und zeigt die Kamera ca. 60 s im Vollbild als **MJPEG, von go2rtc aus dem RTSP-Stream erzeugt**; über den Symcon-Hook allein nur ca. 2–4 Bilder/s. 6–9 Tage.
+- **Stufe 3 – RTSP/H.264 direkt am Display:** weiterhin nicht empfohlen (P4 dekodiert H.264 nur in Software, H.265 gar nicht; WLAN über den C6 ca. 30 Mbit/s). Für die großen Displays (LCD-X, mehr Platz für Bild) mit Software-H.264 später ggf. prüfen.
 - Der Hardware-JPEG-Decoder des P4 ist schnell genug; Engpass ist das WLAN. Vor Stufe 2 Durchsatz am Gerät messen.
 
-**Google Kalender** ([kacheln/kalender.md](kacheln/kalender.md)):
+**Kalender** ([kacheln/kalender.md](kacheln/kalender.md)):
+- **Entscheidung (7.12.): nur lesen.** Damit gilt nur Stufe 1; die Google Calendar API (Stufe 2) entfällt aus dem Plan und bleibt nur als Option erwähnt (falls später doch Termine am Display angelegt werden sollen).
 - **Stufe 1 – iCal:** neues Modul „Kalender“ liest die **geheime iCal-Adresse** (keine Google-Cloud nötig), expandiert Wiederholungen für N Tage und sendet ein gemeinsames, retained Topic `wanddisplay/kalender/<kennung>` für alle Displays. Funktioniert genauso mit iCloud, Nextcloud, Outlook. 8–11 Tage inkl. Kachel.
-- **Stufe 2 – Google Calendar API** (OAuth mit Loopback-Anmeldung; der einfache Geräte-Login ist für Kalender gesperrt) nur, wenn Termine am Display angelegt werden sollen oder die iCal-Verzögerung stört. 6–9 Tage.
-- **To-do-Listen** als eigene Kachel `aufgaben`, zuerst mit einer Symcon-eigenen Liste, später Google Tasks.
+- **To-do-Listen** als eigene Kachel `aufgaben`, zuerst mit einer Symcon-eigenen Liste (Google Tasks würde die API brauchen, entfällt mit der Entscheidung „nur lesen“ bzw. nur als Option).
 - Kachel: 1 × 1 nächster Termin mit Fortschritt, 2 × 1 heute/morgen, 2 × 2 Liste, Woche ab 4 × 3 (5") bzw. 4 × 4 (4B); Tippen = Termin-Karte.
 
 ### 6.5 Gesamtübersicht aller Kacheltypen
@@ -312,9 +326,9 @@ Aus der Auswertung aller Tessera-Kacheltypen ([kacheln/steuerung.md](kacheln/ste
 | Info Kern | `szene`/`taster`, `status`, `wert` (Sensor mit Stilen Zahl/Ring/Mini-Graph), Verlaufskarte | hoch | 8–10 | [info-und-medien.md](kacheln/info-und-medien.md), [verlauf-energie-wetter.md](kacheln/verlauf-energie-wetter.md) |
 | Wetter, Uhr | `wetter` (Anzeigeart wählbar), `uhr` | hoch | 7–11 | 6.1, [verlauf-energie-wetter.md](kacheln/verlauf-energie-wetter.md) |
 | Energie | `energie`, `summen`, `leistung`, `balken` | hoch | 12–20 | 6.2, [energie-kacheln.md](energie-kacheln.md) |
-| Medien | `medien` (Sonos o. ä., Cover als JPEG) | hoch/mittel | 6–8 (ohne Cover 3–4) | [info-und-medien.md](kacheln/info-und-medien.md) |
-| Kamera | `kamera` Stufe 1 + 2 | mittel | 12–18 | [kamera.md](kacheln/kamera.md) |
-| Kalender | `kalender` Stufe 1, `aufgaben` | mittel | 8–11 (+ To-do 3–5) | [kalender.md](kacheln/kalender.md) |
+| Medien | `medien` (**Sonos + Spotify**, Cover als JPEG; Entscheidung 7.12.) | hoch/mittel | 9–11 (nur Sonos, ohne Cover) bis 17–22 (mit Cover und Spotify) | [medien-sonos-spotify.md](kacheln/medien-sonos-spotify.md), [info-und-medien.md](kacheln/info-und-medien.md) |
+| Kamera | `kamera` Stufe 1 + 2 (RTSP über go2rtc) | mittel | 12–18 | [kamera.md](kacheln/kamera.md) |
+| Kalender | `kalender` Stufe 1 (nur lesen, iCal), `aufgaben` | mittel | 8–11 (+ To-do 3–5) | [kalender.md](kacheln/kalender.md) |
 | Werte setzen | `zahl` (−/+), `auswahl`, `seite` | mittel | 5–7 | [info-und-medien.md](kacheln/info-und-medien.md) |
 | Erweiterte Steuerung | Warmwasser, Tor, Schloss, Alarm | mittel | 7 | [steuerung.md](kacheln/steuerung.md) |
 | Personen | `person` (Anwesenheit, Foto-Kreise) – keine Landkarte | mittel | 1–2 | [info-und-medien.md](kacheln/info-und-medien.md) |
@@ -336,38 +350,39 @@ Schätzung in Personentagen für erfahrene Entwicklung inkl. Test am echten Disp
 | Wetter | Modul mit Google Weather API, Kachel in allen Größen, Karte | 6–9 |
 | Energie-Dashboard | Fluss mit laufenden Punkten und Umschalter, Summen, Leistungsprofil, Stundenbalken (gestapelt), Zuordnung im Editor, Archiv-Aggregation im Modul, Drosselung (6.2, [energie-kacheln.md](energie-kacheln.md)) | 12–20 |
 | Verlaufskarte | Archivdaten, Karte für jede Wert-/Status-/Schalterkachel (1 h/24 h/Woche, Zeitleiste) und allgemeiner `verlauf` | 5–7 |
-| Board-Variante 4B | Firmware-Build (Kconfig, BSP, Pins, OTA-Prüfung), quadratisches Layout, Editor/Modul (Displaytyp, Vorschau), Test an beiden Geräten | 4–7 |
+| Board-Varianten 4B + LCD-X | Firmware-Builds (Kconfig, BSP, Pins, OTA-Prüfung) für 4B sowie lcd7/lcd8/lcd10, quadratisches und Querformat-Layout, Ausrichtung hoch/quer, Editor/Modul (Displaytyp, Vorschau), Test an den Geräten (Schätzung, mit den Auflösungen aus [displaytypen.md](displaytypen.md) zu prüfen) | 6–10 |
 | Verwaltung | Konfigurator, Vorlagen/Duplizieren, gemeinsame Topics, Firmware-Update für viele Displays | 5–8 |
 | Konsolen-Formular | Topic, Anzeige, „Editor öffnen“, Kacheltabelle als Rückfall | 1–2 |
-| **Summe Kern** | | **≈ 79–123** |
+| **Summe Kern** | | **≈ 81–126** |
 
-(Gegenüber dem ersten Entwurf: Energie 4–6 → 12–20 Tage, Verlauf 3–5 → 5–7, neu Board-Variante 4B 4–7 Tage.)
+(Gegenüber dem ersten Entwurf: Energie 4–6 → 12–20 Tage, Verlauf 3–5 → 5–7, neu Board-Varianten 4B + LCD-X 6–10 Tage; vorher nur 4B mit 4–7 Tagen.)
 
 **Ausbau nach dem Kern** (6.4, 6.5):
 
 | Baustein | Tage |
 |---|---|
-| Kamera Stufe 1 (Standbild) + Stufe 2 (Klingel, live über go2rtc) | 12–18 |
-| Kalender Stufe 1 (iCal-Modul + Kachel), To-do-Kachel | 11–16 |
-| Kalender Stufe 2 (Google API, Termine anlegen) | 6–9 |
-| Medien mit Cover | 6–8 |
+| Kamera Stufe 1 (Standbild) + Stufe 2 (Klingel, live), RTSP über go2rtc | 12–18 |
+| Kalender Stufe 1 (iCal-Modul + Kachel, nur lesen), To-do-Kachel | 11–16 |
+| Medien Sonos + Spotify mit Cover ([medien-sonos-spotify.md](kacheln/medien-sonos-spotify.md)) | 17–22 |
 | Erweiterte Steuerung (Warmwasser, Tor, Schloss, Alarm), Person | 8–9 |
-| Nachtmodus/Bildschirmschoner, Gehäuse/Rahmen 4B | 3–5 + Gehäuse |
+| Nachtmodus/Bildschirmschoner, Gehäuse/Rahmen 4B, Halter für die großen Displays | 3–5 + Gehäuse |
 
-Bewusst weggelassen: weitere Boards über die zwei Displaytypen (5.4) hinaus, Landkarte, RTSP/H.264 direkt am Display, mehrere Sprachen, Plugins, Sprachsteuerung, Anrufe.
+(Kalender Stufe 2, Google API mit Termine anlegen, 6–9 Tage, ist mit der Entscheidung „nur lesen“ aus dem Plan genommen.)
+
+Bewusst weggelassen: weitere Boards über die Displaytypen aus 5.4 hinaus, Landkarte, RTSP/H.264 direkt am Display (für die großen Displays später ggf. prüfen), Google Calendar API, mehrere Sprachen, Plugins, Sprachsteuerung, Anrufe.
 
 ## 8. Reihenfolge (nächste Schritte)
 
 | Etappe | Inhalt | Ergebnis | Stand |
 |---|---|---|---|
 | 1 | Drag-and-drop-Editor mit Bibliothek, aus der Konsole geöffnet | Pflege wie bei Tessera | **fertig**, Test in Symcon offen |
-| 2 | Board-Variante 4B: zweiter Build, `modell` im `hallo`, Displaytyp in Modul/Editor | beide Displays | Modul/Editor fertig, Firmware in Arbeit, Test am 4B wenn Gerät da |
+| 2 | Board-Varianten 4B und LCD-X (lcd7/lcd8/lcd10): weitere Builds, `modell` im `hallo`, Displaytyp und Ausrichtung in Modul/Editor | alle Displaytypen | 4B: Modul/Editor fertig, Firmware in Arbeit, Test am 4B wenn Gerät da; LCD-X: Auflösungen klären ([displaytypen.md](displaytypen.md)) |
 | 3 | Grundlage Firmware: größenabhängige Kacheln, **Tippen/Halten + Detailkarten**, Seitenpunkte, Design, Typ-Fallback `anzeige` | heutige Kacheln wie in der Vorlage | |
 | 4 | Kern-Kacheln: Licht, Schalter, Rollo, Heizung, Szene, Status, Wert, **Verlaufskarte** | Kachelsatz für alle Räume | |
 | 5 | Wetter (Google) und Energie-Dashboard (Fluss, Summen, Leistung, Balken) | die Dashboard-Bilder | |
-| 6 | Kalender Stufe 1 (iCal) und Kamera Stufe 1 (Standbild) | Termine und Kamerabild an der Wand | |
-| 7 | Kamera Stufe 2 (Klingel blendet ein, live), Medien, Person | Türklingel und Musik | |
-| 8 | Konfigurator, Vorlagen, Firmware-Update für alle Displays; danach Kalender Stufe 2, Schloss/Alarm usw. nach Bedarf | Komfort für viele Displays | |
+| 6 | Kalender Stufe 1 (iCal, nur lesen) und Kamera Stufe 1 (Standbild aus RTSP über go2rtc) | Termine und Kamerabild an der Wand | |
+| 7 | Kamera Stufe 2 (Klingel blendet ein, live), Medien (Sonos + Spotify), Person | Türklingel und Musik | |
+| 8 | Konfigurator, Vorlagen, Firmware-Update für alle Displays; danach Schloss/Alarm usw. nach Bedarf | Komfort für viele Displays | |
 
 Jede Etappe ist für sich nutzbar und wird am echten Display und in Symcon getestet, bevor die nächste beginnt.
 
@@ -376,7 +391,10 @@ Jede Etappe ist für sich nutzbar und wird am echten Display und in Symcon getes
 Entschieden:
 - Wetter kommt aus der **Google Weather API**, abgefragt von einem Symcon-Modul (6.1).
 - Energie: **alle Werte als Symcon-Variablen**, im Editor zugeordnet; Tages-/Stundenwerte aus dem Archiv, vom Modul berechnet (6.2).
-- **Zwei Displaytypen:** ESP32-P4-WIFI6-Touch-LCD-5 (720 × 1280) und -4B (720 × 720); eine Firmware-Quelle, zwei Builds (5.4).
+- **Displaytypen:** ESP32-P4-WIFI6-Touch-LCD-5 (720 × 1280), -4B (720 × 720) und die Familie LCD-X mit 7", 8", 10,1" (`lcd7`, `lcd8`, `lcd10`, teils quer); eine Firmware-Quelle, je Board ein Build, Ausrichtung hoch/quer je Display (5.4, [displaytypen.md](displaytypen.md)).
+- **Kamera (7.12.):** Quelle RTSP, über go2rtc als Brücke (Standbild `frame.jpeg`, live MJPEG); Zugangsdaten nie am Display (6.4).
+- **Kalender (7.12.):** nur lesen → nur iCal (Stufe 1); Google Calendar API entfällt (6.4).
+- **Medien (7.12.):** Sonos + Spotify, Einzelheiten in [kacheln/medien-sonos-spotify.md](kacheln/medien-sonos-spotify.md) (6.5).
 - **Energie-Dashboard wie Vorlage:** Fluss, Summen, Leistungsprofil, Stundenbalken (Strom, Gas, Wasser) (6.2).
 - **Alles im Symcon-Modul**, konfiguriert über die **Symcon-Konsole**, im **Stil der Konsole** (4.1).
 - **Anzahl Displays:** keine feste Grenze, ausgelegt auf bis ca. 50 (5.2).
@@ -388,6 +406,6 @@ Offen:
 2. **Design der Displays:** hell wie die Vorlage, dunkel wie heute, oder umschaltbar (Nachtmodus)?
 3. **Welche Archiv-Variablen (Zähler) gibt es** für PV, Netz-Bezug und -Einspeisung, Akku (geladen/entladen), Gas und Wasser? Sind sie im Archiv als Zähler geloggt (Aggregation „Zähler“), und gibt es eine Hausverbrauchs-Variable?
 4. **4B am Gerät prüfen:** Lochabstand 60 mm für die UP-Dose, Display-Treiber ST7703 und Radar-Pins (GPIO 2/3/4) bestätigen.
-5. **Kamera:** Welche Kameras/Türklingel (Hersteller, Snapshot-/RTSP-Adresse)? Ist **go2rtc** (Docker oder Windows-Dienst) im Heimnetz in Ordnung?
-6. **Kalender:** Reicht die geheime iCal-Adresse (nur lesen), oder sollen Termine/To-dos am Display angelegt werden (dann Google API)?
-7. **Medien:** Welches System (Sonos, Spotify, Squeezebox …) und welches Symcon-Modul?
+5. **Kamera:** Welche Kameramodelle/Türklingel und welche RTSP-Adressen (Haupt-/Unterstream, H.264 oder H.265)? Ist **go2rtc** (Docker oder Windows-Dienst) im Heimnetz in Ordnung?
+6. **Medien:** Welches Sonos-Modul ist in Symcon installiert (Store-Modul oder anderes)? Gibt es **Spotify Premium** (für Steuerung nötig)?
+7. **Große Displays (LCD-X):** ESP-IDF auf 5.5 umstellen (für das LCD-X-BSP) oder Treiber direkt einbinden? Radar-OUT-Pin (GPIO24 ist USB, Vorschlag GPIO5) und Lochabstand am Gerät prüfen; siehe [displaytypen.md](displaytypen.md).

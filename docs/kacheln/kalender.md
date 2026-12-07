@@ -4,6 +4,15 @@ Stand: 7.12.2026. Planung, noch nichts umgesetzt. Ergänzt Abschnitt 6 von `docs
 
 „zu prüfen“ = aus der Recherche nicht sicher belegt, vor dem Bau am echten Konto testen.
 
+## Entscheidung: nur lesen → iCal, Google API entfällt
+
+Stand 7.12.2026: Der Kalender wird **nur gelesen** (keine Termine am Display anlegen oder ändern). Folgen:
+
+- **Es gilt nur Stufe 1 (iCal):** Modul „Kalender“ liest die geheime iCal-Adresse; keine Google-Cloud, kein OAuth.
+- **Stufe 2 (Google Calendar API, OAuth, Anlegen von Terminen) entfällt aus dem Plan** und bleibt nur als Option, falls sich die Anforderung später ändert (Abschnitte 2.3, 2.4 und Stufe 2 in 7 dienen dann als Material). Ebenso entfallen Google Tasks (2.5) und Service-Account (2.4) im Plan; To-do-Listen beginnen mit der Symcon-eigenen Liste.
+- Ohne API bleibt die **Aktualität der geheimen Adresse** das Hauptrisiko (Minuten bis Stunden, zu prüfen mit einem Testtermin). Stört die Verzögerung, ist das Store-Modul „iCal-Calendar“ (3) kein Ausweg, nur die API – dann neu entscheiden.
+- Die Kachel ist auf allen Displaytypen nutzbar; auf den großen Displays (lcd7/lcd8/lcd10, siehe [../displaytypen.md](../displaytypen.md)) passt die Wochenansicht schon bei kleinerem Raster.
+
 ## 1. Vorbild Tessera („Calendars and to-do lists“)
 
 Seite: `/docs/tiles/calendar` (Navigation: Tile types > Calendars and to-do lists).
@@ -255,11 +264,11 @@ Aufwand in Personentagen (grobe Schätzung, ohne Tests am Gerät mit zwei Displa
 | 3 | To-do (Google Tasks und/oder Symcon-Liste), Kachel `aufgaben`, Tastatur | 4–6 |
 | 3 | Service-Account als Alternative, CalDAV (Nextcloud), Monatsansicht | 3–5 (je nach Auswahl) |
 
-**Summe:** Stufe 1 ≈ 8–11 Tage, Stufe 2 ≈ 6–9, Stufe 3 ≈ 7–11.
+**Summe:** Stufe 1 ≈ 8–11 Tage (**geplant**). Stufe 2 (≈ 6–9 Tage, Google API) **entfällt** (Entscheidung „nur lesen“), Stufe 3 (≈ 7–11) nur To-do mit Symcon-Liste, ohne Google Tasks.
 
 | Risiko | Folge | Gegenmaßnahme |
 |---|---|---|
-| Aktualität der geheimen Adresse unklar (Minuten bis Stunden) | neue Termine erscheinen spät | früh mit Testtermin messen; Stufe 2 vorziehen, falls nötig |
+| Aktualität der geheimen Adresse unklar (Minuten bis Stunden) | neue Termine erscheinen spät | früh mit Testtermin messen; wenn zu langsam, neu über die Google API entscheiden (derzeit aus dem Plan) |
 | Geheime Adresse gelangt in Log/Repo/MQTT | Fremdzugriff auf den Kalender | nur Instanz-Eigenschaft, Logs kürzen, bei Verdacht „Zurücksetzen“ in Google |
 | RRULE-Sonderfälle, Sommerzeit, `RECURRENCE-ID` | falsche/doppelte Termine | Testdateien, Vergleich mit der Google-Ansicht; ggf. RRULE-Bibliothek einkopieren |
 | OAuth: Refresh-Token läuft ab (Testmodus 7 Tage, 6 Monate unbenutzt) | Kalender „leer“ nach Tagen | Zustimmungsbildschirm „In Produktion“; Ablauf deutlich melden; Service-Account als Ausweg |
@@ -273,11 +282,13 @@ Aufwand in Personentagen (grobe Schätzung, ohne Tests am Gerät mit zwei Displa
 
 ## 8. Empfehlung
 
-1. **Stufe 1: ICS-Adresse**, eigenes Modul „Kalender“, Kachel in Größen 1 × 1 bis 2 × 2 mit Detailkarte. Keine Cloud-Einrichtung nötig, läuft auch mit Outlook/iCloud/Nextcloud. Als Erstes die Aktualität am echten Konto messen.
-2. **Stufe 2: Google API** (OAuth, `calendar.readonly`; für Anlegen `calendar.events`; für To-do `tasks`) nur, wenn die Verzögerung stört oder Termine/Aufgaben vom Display aus geschrieben werden sollen. Zustimmungsbildschirm auf „In Produktion“ stellen.
+Entschieden (7.12.): nur lesen. Daher:
+
+1. **Nur Stufe 1: ICS-Adresse**, eigenes Modul „Kalender“, Kachel in Größen 1 × 1 bis 2 × 2 mit Detailkarte. Keine Cloud-Einrichtung nötig, läuft auch mit Outlook/iCloud/Nextcloud. Als Erstes die Aktualität am echten Konto messen.
+2. **Google API: entfällt aus dem Plan** (nur Option). Käme sie später doch, dann OAuth mit `calendar.readonly`, für Anlegen `calendar.events`, für To-do `tasks`, Zustimmungsbildschirm auf „In Produktion“.
 3. **Eigenes Modul** statt Abhängigkeit vom Store-Modul „iCal-Calendar“; dessen Cache optional als Quelle zulassen.
-4. To-do bevorzugt mit **Symcon-eigener Liste** beginnen (ohne Google), Google Tasks danach.
-5. Offene Entscheidungen für den Nutzer: Gibt es ein Cloud-Projekt (Weather API ist schon geplant, also vermutlich ja)? Sollen Termine vom Display aus angelegt werden dürfen? Wie viele Kalender (Familie, Müll, Feiertage)?
+4. To-do mit **Symcon-eigener Liste** beginnen (ohne Google); Google Tasks entfällt mit der API.
+5. Offen für den Nutzer: Wie viele Kalender (Familie, Müll, Feiertage) und welche geheimen iCal-Adressen?
 
 ## Quellen
 
