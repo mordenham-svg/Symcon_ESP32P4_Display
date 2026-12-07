@@ -1,6 +1,6 @@
 # Konzept: Editor und Ausbau des Wanddisplays (nach dem Vorbild von Tessera)
 
-Stand: 7. Dezember 2026 · Status: Entwurf zur Abstimmung
+Stand: 7. Dezember 2026 · Status: Entwurf zur Abstimmung (ergänzt um Wetter, Energiefluss und Aufwand)
 
 ## 1. Ziel
 
@@ -88,6 +88,20 @@ Das Layout bleibt in den **bestehenden Eigenschaften** `Seiten` und `Kacheln`. D
 - Kachel-IDs bleiben beim Verschieben erhalten (wichtig für `wert/<id>` und `aktion/<id>`).
 - Kein neues Konfigurationsformat nötig – das Format von heute (`s`, `x`, `y`, `b`, `h`, `typ`, …) reicht.
 
+### 4.4 Bibliothek (wie bei Tessera)
+
+Unter den Seiten liegt die **Bibliothek** mit allem, was auf ein Display passt:
+
+- **Inhalt:** alle Variablen aus Symcon (mit Profil bzw. Darstellung), dazu die eigenen Kacheln des Displays: Uhr, Wetter, Energiefluss, „Gehe zu Seite“, Einstellungen.
+- **Einordnung nach Art:** Licht, Schalter, Status (Tür/Fenster/Bewegung), Rollo, Heizung, Szene/Skript, Sensor/Wert, Auswahl, Zahl. Symcon kennt keine festen Gerätearten wie Home Assistant; die Art wird aus Profil/Darstellung, Variablentyp und Aktion abgeleitet und lässt sich je Variable korrigieren.
+- **Filter:** nach Art und nach Raum (Raum = übergeordnete Kategorie im Objektbaum), Suche über Name, Pfad und ID, Schalter „Platzierte ausblenden“, Markierung ✓ für Variablen, die schon auf dem Display sind.
+- **Ansichten:** „Passend“ (jede Kachel in ihrer üblichen Größe), 1 × 1, 2 × 1, 2 × 2, Liste. Die Kacheln sehen in der Bibliothek so aus wie auf dem Display.
+- **Hinzufügen:** ziehen, anklicken (erstes freies Feld der gewählten Seite) oder erst ein leeres Feld anklicken und dann suchen.
+
+### 4.5 Größenabhängige Kacheln
+
+Wie bei Tessera zeigt eine Kachel mehr, je größer sie ist: Licht 1 × 1 nur Schalten, 2 × 1 mit Helligkeitsregler, 2 × 2 zusätzlich Voreinstellungen; Wetter 1 × 1 Symbol und Temperatur, 2 × 1 mit Tagen daneben, größer mit Temperaturkurve. Antippen öffnet bei Bedarf eine **Detailkarte** mit allen Bedienelementen. Editor-Vorschau und Firmware müssen dieselben Regeln verwenden.
+
 ## 5. Baustein 2 – Displays verwalten
 
 ### 5.1 Automatisch finden
@@ -102,39 +116,96 @@ Das Layout bleibt in den **bestehenden Eigenschaften** `Seiten` und `Kacheln`. D
 - Das Modul sendet die `.bin` per HTTP an `http://<ip>/update` (die Schnittstelle gibt es schon) und zeigt das Ergebnis; nach dem Neustart meldet `hallo` die neue Version.
 - Im Konfigurator: Versionen aller Displays auf einen Blick, „alle aktualisieren“.
 
-## 6. Baustein 3 – Neue Kacheltypen
+## 6. Baustein 3 – Kacheltypen
 
-Reihenfolge nach Nutzen für ein Wanddisplay im Flur/Wohnraum:
-
-| Typ | Darstellung | Bedienung | Symcon-Seite |
+| Typ | Darstellung je nach Größe | Bedienung | Symcon-Seite |
 |---|---|---|---|
-| `rollo` | Symbol + Position in % | Klick = Regler wie Dimmer, Pfeile auf/stopp/ab | Variable mit Profil `~ShutterPosition` o. ä., Aktion über `RequestAction` |
-| `heizung` | Ist-Temperatur groß, Soll klein | Klick = Dialog mit −/+ in 0,5-Schritten | Soll- und Ist-Variable |
-| `szene` | wie Taster, mit Rückmeldung | Klick löst aus, kurz hervorgehoben | Skript oder Variable |
-| `anzeige` erweitert | Ring, Balken oder Zahl | – | Min/Max, Schwellen für Farbe (grün/orange/rot) |
-| `verlauf` | kleine Linie der letzten Stunden/Tage | Klick = großer Verlauf | Daten aus dem Archiv (`AC_GetLoggedValues`), Modul sendet verdichtete Punkte |
-| `auswahl` | aktueller Wert eines Profils mit Assoziationen | Klick = Liste (z. B. Betriebsart) | Variablenprofil |
-| `wetter` | Symbol, Temperatur, Min/Max | – | Variablen einer Wetter-Instanz |
+| `schalter`, `taster`, `dimmer` | gibt es schon; künftig mit Regler auf der Kachel ab 2 × 1 | Klick schaltet, Halten/Doppelklick wie heute | Variable bzw. Skript |
+| `licht` | Schalter + Helligkeit, ab 2 × 2 Voreinstellungen | Regler auf der Kachel, Karte mit Farbe (falls vorhanden) | Schalt- und Helligkeitsvariable |
+| `rollo` | Position in %, ab 2 × 1 Tasten auf/stopp/ab | Tasten oder Regler | Variable mit Rollo-Profil/-Darstellung |
+| `heizung` | Ist groß, Soll klein, ab 2 × 1 −/+ | −/+ in 0,5-Schritten, Karte mit Modus | Soll-, Ist- und ggf. Modus-Variable |
+| `szene` | wie Taster, kurz hervorgehoben | Klick löst aus | Skript oder Variable |
+| `status` | Tür/Fenster/Bewegung mit passendem Symbol | – | Bool-Variable |
+| `wert` | Zahl, Ring, Skala oder LCD-Balken, Farbe nach Schwellen | – | Variable, Min/Max, Schwellen |
+| `auswahl` | aktueller Wert | Karte mit Liste | Profil mit Assoziationen |
+| `verlauf` | Linie der letzten Stunden/Tage | Karte mit großem Verlauf | Archiv (`AC_GetLoggedValues`), Modul sendet verdichtete Punkte |
+| `uhr` | digital, analog | – | Uhrzeit des Displays (SNTP) |
+| `seite` | „Gehe zu Seite n“ | Klick wechselt die Seite | – |
+| `wetter` | siehe 6.1 | Karte mit Tagen/Stunden | Modul „Wetter“ |
+| `energie` | siehe 6.2 | Kreis antippen = Verlauf | zugeordnete Variablen |
 
-Später/optional: Medien (Titel, Lautstärke), Energiefluss, Kamera (ESP32-P4 kann MJPEG, aber aufwendig), Nachtmodus mit Uhr im Ruhezustand.
+Später/optional: Medien (Titel, Cover, Lautstärke), Kalender, Kamera (ESP32-P4 kann MJPEG, aber aufwendig), Nachtmodus, Bildschirmschoner, Nachttischuhr.
 
-Firmware-seitig wird je Typ eine eigene Zeichen- und Bedienfunktion ergänzt; das Konfigurationsformat bekommt dafür nur zusätzliche Felder (`v` bleibt 1, unbekannte Felder werden ignoriert). Achtung: Die heutige Firmware macht aus einem unbekannten Typ einen `schalter`; das wird im ersten Schritt auf `anzeige` geändert, damit ein Display mit älterer Firmware neue Kacheln nur anzeigt statt sie falsch zu bedienen.
+Firmware-seitig wird je Typ eine eigene Zeichen- und Bedienfunktion ergänzt; das Konfigurationsformat bekommt nur zusätzliche Felder (`v` bleibt 1, unbekannte Felder werden ignoriert). Achtung: Die heutige Firmware macht aus einem unbekannten Typ einen `schalter`; das wird im ersten Schritt auf `anzeige` geändert, damit ein Display mit älterer Firmware neue Kacheln nur anzeigt statt sie falsch zu bedienen.
 
-## 7. Reihenfolge
+### 6.1 Wetter aus der Google Weather API
 
-| Schritt | Inhalt | Umfang |
+**Entscheidung:** Quelle ist die Weather API der Google Maps Platform (aktuelles Wetter, Tagesvorhersage, Stundenvorhersage, Texte auf Deutsch).
+
+- **Neues Modul „Wetter“** in dieser Bibliothek: fragt die API per Timer ab, nicht das Display. Ein Abruf gilt für alle Displays; der API-Schlüssel liegt nur in Symcon.
+- **Intervalle:** aktuelles Wetter alle 15 min (≈ 2.900 Abrufe/Monat), Tages- und Stundenvorhersage je stündlich (≈ 1.450/Monat), zusammen ≈ 4.300 im Monat. Laut Google hat die Preisstufe „Essentials“ 10.000 kostenlose Abrufe je SKU und Monat – vor dem Start im Preisblatt der Weather API prüfen.
+- **Voraussetzung:** Google-Cloud-Projekt mit Zahlungsmittel und API-Schlüssel (auch im kostenlosen Bereich). Standort (Breite/Länge) im Modul.
+- **In Symcon:** Werte für „jetzt“ als Variablen (Temperatur, gefühlt, Zustand, Feuchte, Wind, Druck, Regenwahrscheinlichkeit), damit sie auch anderweitig nutzbar sind; die Vorhersage als JSON-Attribut.
+- **Zum Display:** eigenes Topic `wetter` (retained) mit „jetzt“, bis zu 7 Tagen (Tag, Symbol, Max/Min, Regen % und mm) und 24 Stunden. Die Wetterzustände von Google werden im Modul auf eine feste Symbolliste (Font Awesome) abgebildet.
+- **Kachel:** 1 × 1 Symbol + Temperatur; 2 × 1 dazu bis zu 5 Tage; ab 2 × 2 Tagesvorhersage mit Temperaturkurve und Regenbalken oder Stundenvorhersage als Kurve. Antippen = Karte mit Umschalter Tage/Stunden. Die Kopfzeile kann Wettersymbol und Temperatur zeigen.
+- **Tauschbar:** Die Abfrage steckt in einer eigenen Klasse; Open-Meteo (ohne Konto, Daten u. a. vom DWD) kann als zweite Quelle ergänzt werden.
+
+### 6.2 Energiefluss (Hausverbrauch)
+
+**Entscheidung:** Alle Werte kommen als Variablen aus Symcon; im Editor werden sie der Kachel zugeordnet.
+
+| Kreis | Variable(n) | Hinweis |
 |---|---|---|
-| 1 | Editor: Hook, Anmeldung, Laden/Speichern, Vorschau, Drag-and-drop, Variablen- und Symbolsuche | groß |
-| 2 | `hallo` erweitern, Konfigurator, Update aus Symcon | mittel |
-| 3 | Kacheltypen `rollo`, `heizung`, `szene` (Firmware + Modul + Editor) | mittel |
-| 4 | `anzeige` mit Ring/Balken/Schwellen, `auswahl` | mittel |
-| 5 | `verlauf`, `wetter`, Nachtmodus | mittel bis groß |
+| Netz | Leistung | Vorzeichen einstellbar (+ Bezug / − Einspeisung) oder zwei getrennte Variablen |
+| Solar | Leistung | |
+| Akku | Leistung, Ladestand % | Laden/Entladen über das Vorzeichen, einstellbar |
+| Haus | Leistung | fehlt sie, rechnet das Modul Haus = Netz + Solar − Akku-Laden |
+| Verbraucher | bis zu 4 Variablen | mit eigenem Namen und Symbol |
 
-Jeder Schritt ist für sich nutzbar und wird am echten Display getestet, bevor der nächste beginnt.
+- Darstellung wie in Tessera: Kreise mit Symbol und Wert, Linien dazwischen, **laufende Punkte**, deren Geschwindigkeit der Leistung folgt; Richtung nach Vorzeichen. Fehlende Kreise (z. B. kein Akku) werden weggelassen.
+- **Datenrate:** Leistungswerte ändern sich ständig; das Modul sendet höchstens ca. 1× pro Sekunde und nur bei Änderung über einer Schwelle (z. B. 10 W).
+- **Größen:** ab 2 × 2; in kleiner Größe nur Haus und Netz als Zahlen. Antippen eines Kreises = Verlauf dieses Werts aus dem Archiv (wenn archiviert).
 
-## 8. Offene Fragen
+## 7. Aufwand
 
+Schätzung in Personentagen für erfahrene Entwicklung inkl. Test am echten Display. Zum Vergleich: Tessera hat rund 16 MB Quellcode (davon ca. 4,9 MB C++-Firmware und 4,3 MB TypeScript/Vue-Editor) und über 2.300 Commits; unser Projekt hat heute ca. 2.800 Zeilen. Ziel ist daher **nicht** der volle Umfang von Tessera, sondern ein Kern im Stil der Vorlage für dieses eine Board.
+
+| Baustein | Inhalt | Tage |
+|---|---|---|
+| Grundlage Firmware | größenabhängige Kacheln, Detailkarten, Kopfzeile mit Wetter, Seitenpunkte und Wischen, helles/dunkles Design | 10–15 |
+| Bibliothek in Symcon | Variablen einlesen, Art ableiten, Räume, Suche/Filter | 4–6 |
+| Web-Editor | Seiten nebeneinander, Drag-and-drop, Größe per Griff, Einstellungen, Rückgängig, Speichern & senden, displaygetreue Vorschau | 15–22 |
+| Einfache Kacheln | Schalter, Taster/Szene, Status, Wert, Auswahl, Zahl, Seite, Uhr | 8–12 |
+| Mittlere Kacheln | Licht, Rollo, Heizung | 7–10 |
+| Wetter | Modul mit Google Weather API, Kachel in allen Größen, Karte | 6–9 |
+| Energiefluss | Zuordnung im Editor, Kachel mit laufenden Punkten, Drosselung | 4–6 |
+| Verlaufsgrafik | Archivdaten, Kachel und Karte | 3–5 |
+| Verwaltung | Displays finden, Firmware-Update aus Symcon | 3–5 |
+| **Summe Kern** | | **≈ 60–90** |
+
+Nicht im Kern: Medien (6–10), Kalender (4–6), Kamera live (8–15), Nachtmodus/Bildschirmschoner (3–5). Bewusst weggelassen: mehrere Boards, mehrere Sprachen, Plugins, Sprachsteuerung, Anrufe.
+
+## 8. Reihenfolge
+
+| Etappe | Inhalt | Ergebnis |
+|---|---|---|
+| 1 | Grundlage Firmware (größenabhängige Kacheln, Karten, Design) + Typ-Fallback auf `anzeige` | heutige Kacheln sehen aus wie in der Vorlage |
+| 2 | Web-Editor mit Bibliothek und Drag-and-drop | Pflege ohne Tabelle |
+| 3 | Wetter (Google) und Energiefluss | die beiden Kacheln aus den Bildern |
+| 4 | Licht, Rollo, Heizung, Status, Wert, Auswahl, Uhr, Seite | Kachelsatz für alle Räume |
+| 5 | Verlauf, Verwaltung/Update aus Symcon | Komfort |
+
+Jede Etappe ist für sich nutzbar und wird am echten Display und in Symcon getestet, bevor die nächste beginnt.
+
+## 9. Entscheidungen und offene Fragen
+
+Entschieden:
+- Wetter kommt aus der **Google Weather API**, abgefragt von einem Symcon-Modul (6.1).
+- Energiefluss/Hausverbrauch: **alle Werte als Symcon-Variablen**, im Editor zugeordnet (6.2).
+
+Offen:
 1. **Wo soll der Editor laufen?** Als eigene Seite im Browser (Vorschlag) oder eingebettet in die Kachel-Visualisierung von Symcon 8 (HTML-SDK; dann übernimmt Symcon die Anmeldung, aber wenig Platz und noch zu prüfen)?
-2. **Wie viele Displays** sind geplant? Bei einem einzigen kann der Konfigurator (Schritt 2) später kommen.
-3. **Welche Kacheltypen** sind am wichtigsten? Die Reihenfolge in Abschnitt 6 ist ein Vorschlag.
-4. **Zugriff von außen:** Soll der Editor nur im Heimnetz erreichbar sein (einfacher) oder auch über den Symcon-Fernzugriff?
+2. **Wie viele Displays** sind geplant? Bei einem einzigen kann die Verwaltung (Etappe 5) später kommen.
+3. **Welche Kacheltypen** sind nach Wetter und Energie am wichtigsten?
+4. **Zugriff von außen:** Editor nur im Heimnetz (einfacher) oder auch über den Symcon-Fernzugriff?
+5. **Design:** hell wie die Vorlage, dunkel wie heute, oder umschaltbar (Nachtmodus)?
