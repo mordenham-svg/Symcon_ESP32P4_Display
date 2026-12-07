@@ -1,4 +1,7 @@
 build/
+build_*/
 managed_components/
 sdkconfig
 sdkconfig.old
+sdkconfig.lcd4b
+sdkconfig.lcd4b.old

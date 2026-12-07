@@ -1,0 +1,8 @@
+# Board-Paket Waveshare ESP32-P4-WIFI6-Touch-LCD-4B (720x720, ST7703, Touch GT911)
+# Ab 3.0.2 nutzt es esp_lvgl_adapter >=0.8 wie das 5"-Paket (gleiche bsp_display_cfg_t).
+dependencies:
+  idf:
+    version: ">=5.5.5,<6.0"
+  waveshare/esp32_p4_wifi6_touch_lcd_4b:
+    version: "^3.0.2"
+    public: true

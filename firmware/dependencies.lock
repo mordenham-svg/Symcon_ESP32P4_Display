@@ -390,6 +390,6 @@ direct_dependencies:
 - lvgl/lvgl
 - waveshare/esp32_p4_wifi6_touch_lcd_5
 - waveshare/esp_lcd_hx8394
-manifest_hash: da3b5445ca64d6dd69a5b30ef3795933dad86e0405835366f5ea70006647bed5
+manifest_hash: aeb08cab6a65942ebcc74debb289c208be3f43a99e6f9a30441037e27f7cfed8
 target: esp32p4
 version: 2.0.0

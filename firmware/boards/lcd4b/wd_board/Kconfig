@@ -1,0 +1,21 @@
+# Kennwerte des Boards lcd4b (nicht einstellbar; Auswahl über idf.py -DBOARD=...)
+# GPIO20/22 teilt sich das 4B mit dem ESP32-C6 -> Radar an der Leiste P3.
+config WD_BOARD_LCD4B
+    bool
+    default y
+
+config WD_BOARD_MODELL
+    string
+    default "lcd4b"
+
+config WD_BOARD_RADAR_RX_STD
+    int
+    default 3
+
+config WD_BOARD_RADAR_TX_STD
+    int
+    default 2
+
+config WD_BOARD_RADAR_OUT_STD
+    int
+    default 4

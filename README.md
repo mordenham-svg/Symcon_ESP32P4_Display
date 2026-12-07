@@ -40,7 +40,14 @@ Mit `teil = "schnitt"` und `schnitt_x` (15 = Haken, 40 = Lasche unten, 11.5 = Di
 
 ## Firmware
 
-`firmware/` – ESP-IDF 5.5 + LVGL 9, Board-Paket `waveshare/esp32_p4_wifi6_touch_lcd_5`.
+`firmware/` – ESP-IDF 5.5 + LVGL 9. Eine Quelle für mehrere Boards, gewählt mit der CMake-Variable `BOARD` (Übersicht: [docs/displaytypen.md](docs/displaytypen.md)):
+
+| Board | Befehl (im Ordner `firmware`) | Ergebnis |
+|---|---|---|
+| `lcd5` – ESP32-P4-WIFI6-Touch-LCD-5 (Standard) | `idf.py build` | `build/wanddisplay.bin` |
+| `lcd4b` – ESP32-P4-WIFI6-Touch-LCD-4B | `idf.py -B build_lcd4b -DBOARD=lcd4b build` | `build_lcd4b/wanddisplay-4b.bin` |
+
+Das Board-Paket kommt aus `firmware/boards/<board>/wd_board`. Das Update über die Webseite nimmt nur Dateien für das eigene Board an. Das Display meldet sein Modell im `hallo` an Symcon; passt es nicht zum Displaytyp der Instanz, zeigt das Modul eine Warnung.
 
 Funktionen:
 - WLAN über den ESP32-C6 auf dem Board, MQTT zum MQTT-Server von IP-Symcon

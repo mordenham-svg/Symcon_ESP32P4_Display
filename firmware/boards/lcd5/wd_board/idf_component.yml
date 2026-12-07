@@ -1,0 +1,8 @@
+# Board-Paket Waveshare ESP32-P4-WIFI6-Touch-LCD-5 (720x1280, HX8394)
+dependencies:
+  idf:
+    version: ">=5.4.0,<6.0"
+  waveshare/esp32_p4_wifi6_touch_lcd_5:
+    version: "^1.0.4"
+    public: true
+  waveshare/esp_lcd_hx8394: "^2.1.0"

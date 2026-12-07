@@ -40,15 +40,21 @@ menu "Wanddisplay"
 
         config WD_RADAR_RX_GPIO
             int "GPIO ESP-RX (an TX des Radars)"
-            default 21
+            default WD_BOARD_RADAR_RX_STD
+            help
+                Standard je Board: lcd5 GPIO21, lcd4b GPIO3 (Leiste P3).
 
         config WD_RADAR_TX_GPIO
             int "GPIO ESP-TX (an RX des Radars)"
-            default 22
+            default WD_BOARD_RADAR_TX_STD
+            help
+                Standard je Board: lcd5 GPIO22, lcd4b GPIO2 (Leiste P3).
 
         config WD_RADAR_OUT_GPIO
             int "GPIO fuer OUT-Pin des Radars (-1 = nicht angeschlossen)"
-            default 24
+            default WD_BOARD_RADAR_OUT_STD
+            help
+                Standard je Board: lcd5 GPIO24, lcd4b GPIO4 (Leiste P3).
 
         config WD_RADAR_BAUD
             int "Baudrate"

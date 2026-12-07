@@ -12,6 +12,7 @@
 #include "esp_http_server.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
+#include "board.h"
 #include "esp_app_format.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -92,17 +93,18 @@ static esp_err_t seite(httpd_req_t *req)
     }
     const esp_app_desc_t *d = esp_app_get_description();
     const esp_partition_t *p = esp_ota_get_running_partition();
-    char z[512];
+    char z[640];
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_send_chunk(req, SEITE_A, HTTPD_RESP_USE_STRLEN);
     snprintf(z, sizeof(z),
+             "<tr><td>Modell</td><td>%s</td></tr>"
              "<tr><td>Version</td><td>%s</td></tr>"
              "<tr><td>Erstellt</td><td>%s %s</td></tr>"
              "<tr><td>ESP-IDF</td><td>%s</td></tr>"
              "<tr><td>Partition</td><td>%s</td></tr>"
              "<tr><td>Topic</td><td>%s</td></tr>"
              "<tr><td>Laufzeit</td><td>%lld min</td></tr>%s",
-             d->version, d->date, d->time, d->idf_ver, p ? p->label : "?", g_zugang.topic,
+             BOARD_MODELL, d->version, d->date, d->time, d->idf_ver, p ? p->label : "?", g_zugang.topic,
              esp_timer_get_time() / 60000000LL,
              s_auth[0] ? "" : "<tr><td></td><td class=w>Ohne Passwort – in der Einrichtung am Display festlegen.</td></tr>");
     httpd_resp_send_chunk(req, z, HTTPD_RESP_USE_STRLEN);
@@ -171,8 +173,19 @@ static esp_err_t update(httpd_req_t *req)
                 return fehler(req, 0, "Das ist keine ESP32-Firmware (.bin).");
             }
             const esp_app_desc_t *neu = (const esp_app_desc_t *)(puf + off);
+            /* Projektname je Board: "wanddisplay" (5"), "wanddisplay-4b" (4B) */
             if (strcmp(neu->project_name, esp_app_get_description()->project_name) != 0) {
+                char projekt[sizeof(neu->project_name)];
+                strlcpy(projekt, neu->project_name, sizeof(projekt));
                 free(puf);
+                if (strcmp(projekt, BOARD_PROJEKT_LCD5) == 0) {
+                    return fehler(req, 0, "Diese Firmware ist für das 5-Zoll-Display (LCD-5), "
+                                          "dieses Gerät ist ein " BOARD_NAME ".");
+                }
+                if (strcmp(projekt, BOARD_PROJEKT_LCD4B) == 0) {
+                    return fehler(req, 0, "Diese Firmware ist für das 4-Zoll-Display (LCD-4B), "
+                                          "dieses Gerät ist ein " BOARD_NAME ".");
+                }
                 return fehler(req, 0, "Die Firmware gehört nicht zum Wanddisplay.");
             }
             ESP_LOGI(TAG, "neue Version %s (%s %s)", neu->version, neu->date, neu->time);

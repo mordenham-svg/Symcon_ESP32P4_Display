@@ -25,7 +25,12 @@ static const char *TAG = "einrichtung";
 #define FARBE_LEISE       0x8a939e
 #define FARBE_FEHLER      0xff6b6b
 
-#define TASTATUR_H 460
+/* Tastaturhoehe: 5" (1280 hoch) 460 px, 4B (720 hoch) 380 px,
+ * damit oberhalb noch das bearbeitete Feld sichtbar bleibt */
+static int32_t tastatur_h(void)
+{
+    return lv_display_get_vertical_resolution(NULL) >= 1100 ? 460 : 380;
+}
 
 enum { F_SSID, F_WPASS, F_SERVER, F_PORT, F_MUSER, F_MPASS, F_TOPIC, F_WEBPASS, F_ANZAHL };
 
@@ -76,7 +81,7 @@ static void tastatur_zeigen(lv_obj_t *ta)
     lv_keyboard_set_mode(s_kb, zahl ? LV_KEYBOARD_MODE_NUMBER : LV_KEYBOARD_MODE_TEXT_LOWER);
     lv_keyboard_set_textarea(s_kb, ta);
     lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_height(s_form, lv_obj_get_height(s_scr) - TASTATUR_H);
+    lv_obj_set_height(s_form, lv_obj_get_height(s_scr) - tastatur_h());
     lv_obj_update_layout(s_form);
     lv_obj_scroll_to_view(ta, LV_ANIM_ON);
 }
@@ -359,7 +364,7 @@ void einrichtung_oeffnen(bool abbrechen_moeglich)
     lv_obj_set_style_pad_all(s_dd, 18, 0);
     lv_obj_t *liste = lv_dropdown_get_list(s_dd);
     lv_obj_set_style_text_font(liste, schrift_text(30), 0);
-    lv_obj_set_style_max_height(liste, 640, 0);
+    lv_obj_set_style_max_height(liste, lv_display_get_vertical_resolution(NULL) / 2, 0);   /* 5": 640 */
     lv_obj_set_style_pad_row(liste, 14, 0);
     lv_obj_add_event_cb(s_dd, netz_gewaehlt, LV_EVENT_VALUE_CHANGED, NULL);
 
@@ -421,7 +426,7 @@ void einrichtung_oeffnen(bool abbrechen_moeglich)
 
     /* --- Tastatur */
     s_kb = lv_keyboard_create(s_scr);
-    lv_obj_set_size(s_kb, lv_pct(100), TASTATUR_H);
+    lv_obj_set_size(s_kb, lv_pct(100), tastatur_h());
     lv_obj_align(s_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER, kb_klein, kb_ctrl);
     lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER, kb_gross, kb_ctrl);

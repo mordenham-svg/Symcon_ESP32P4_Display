@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include "ui.h"
+#include "board.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
 #include "schrift.h"
@@ -261,9 +262,21 @@ static void dialog_oeffnen(int id)
     lv_obj_set_style_bg_opa(s_dialog, LV_OPA_70, 0);
     lv_obj_add_flag(s_dialog, LV_OBJ_FLAG_CLICKABLE);
 
-    /* feste Positionen (Hoehe 1040): Titel, Wert, Regler, Abstand, OK */
+    /* Positionen aus der Bildschirmhoehe (5": 1280 -> Feld 1040 hoch,
+     * 4B: 720 -> Feld 640 hoch): Titel, Wert, Regler, Abstand, OK */
+    int32_t scr_h = lv_display_get_vertical_resolution(NULL);
+    int32_t scr_b = lv_display_get_horizontal_resolution(NULL);
+    bool gross = scr_h >= 1100;
+    int32_t p_h = gross ? 1040 : scr_h - 80;
+    int32_t p_b = scr_b - 120 < 600 ? scr_b - 120 : 600;
+    int32_t wert_y = gross ? 86 : 72;
+    int32_t regler_y = gross ? 190 : 160;
+    int32_t ok_h = gross ? 140 : 100;
+    int32_t ok_unten = gross ? 40 : 30;
+    /* Abstand Regler -> OK: 110 px (5"), 50 px (4B); der Griff ragt etwas hinaus */
+    int32_t regler_h = p_h - regler_y - ok_h - ok_unten - (gross ? 110 : 50);
     lv_obj_t *p = lv_obj_create(s_dialog);
-    lv_obj_set_size(p, 600, 1040);
+    lv_obj_set_size(p, p_b, p_h);
     lv_obj_center(p);
     lv_obj_set_style_bg_color(p, lv_color_hex(FARBE_KACHEL), 0);
     lv_obj_set_style_border_width(p, 0, 0);
@@ -276,21 +289,21 @@ static void dialog_oeffnen(int id)
     lv_obj_t *titel = lv_label_create(p);
     lv_label_set_text(titel, t);
     lv_label_set_long_mode(titel, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(titel, 540);
+    lv_obj_set_width(titel, p_b - 60);
     lv_obj_set_style_text_align(titel, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(titel, schrift_text(32), 0);
     lv_obj_set_style_text_color(titel, lv_color_hex(FARBE_TEXT_HELL), 0);
-    lv_obj_align(titel, LV_ALIGN_TOP_MID, 0, 32);
+    lv_obj_align(titel, LV_ALIGN_TOP_MID, 0, gross ? 32 : 24);
 
     lv_obj_t *wert = lv_label_create(p);
     lv_obj_set_style_text_font(wert, schrift_text(48), 0);
     lv_obj_set_style_text_color(wert, lv_color_hex(FARBE_TEXT_HELL), 0);
-    lv_obj_align(wert, LV_ALIGN_TOP_MID, 0, 86);
+    lv_obj_align(wert, LV_ALIGN_TOP_MID, 0, wert_y);
 
-    /* Regler 190..750; der runde Griff ragt etwas ueber die Enden hinaus */
+    /* Regler (5": 190..750); der runde Griff ragt etwas ueber die Enden hinaus */
     lv_obj_t *regler = lv_slider_create(p);
-    lv_obj_set_size(regler, 130, 560);
-    lv_obj_align(regler, LV_ALIGN_TOP_MID, 0, 190);
+    lv_obj_set_size(regler, gross ? 130 : 110, regler_h);
+    lv_obj_align(regler, LV_ALIGN_TOP_MID, 0, regler_y);
     lv_slider_set_range(regler, (int32_t)k->min, (int32_t)k->max);
     int32_t akt = s_wert[id].gueltig ? (int32_t)s_wert[id].v : (int32_t)k->min;
     lv_slider_set_value(regler, akt, LV_ANIM_OFF);
@@ -301,10 +314,10 @@ static void dialog_oeffnen(int id)
     lv_obj_add_event_cb(regler, regler_event, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)id);
     lv_obj_add_event_cb(regler, regler_event, LV_EVENT_RELEASED, (void *)(intptr_t)id);
 
-    /* OK 860..1000, also gut 100 px unter dem Regler */
+    /* OK (5": 860..1000, also gut 100 px unter dem Regler) */
     lv_obj_t *ok = lv_button_create(p);
-    lv_obj_set_size(ok, 528, 140);
-    lv_obj_align(ok, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_set_size(ok, p_b - 72, ok_h);
+    lv_obj_align(ok, LV_ALIGN_BOTTOM_MID, 0, -ok_unten);
     lv_obj_set_style_radius(ok, 28, 0);
     lv_obj_set_style_shadow_width(ok, 0, 0);
     lv_obj_set_style_bg_color(ok, lv_color_hex(k->farbe_an), 0);
@@ -615,6 +628,13 @@ void ui_konfig_uebernehmen(const char *json)
     if (!root) {
         ESP_LOGE(TAG, "Konfiguration ist kein gueltiges JSON");
         return;
+    }
+
+    /* "display": Modell, fuer das die Oberflaeche im Symcon-Modul geplant ist.
+     * Nur Hinweis, die Oberflaeche wird trotzdem aufgebaut. */
+    const cJSON *disp = cJSON_GetObjectItem(root, "display");
+    if (cJSON_IsString(disp) && disp->valuestring[0] && strcmp(disp->valuestring, BOARD_MODELL) != 0) {
+        ESP_LOGW(TAG, "Konfiguration ist fuer Display '%s', dieses ist '%s'", disp->valuestring, BOARD_MODELL);
     }
 
     const cJSON *anz = cJSON_GetObjectItem(root, "anzeige");

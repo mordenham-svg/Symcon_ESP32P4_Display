@@ -4,10 +4,12 @@
 #include "mqtt_anbindung.h"
 #include "mqtt_client.h"
 #include "esp_log.h"
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "cJSON.h"
 #include "bsp/esp-bsp.h"
 #include "anzeige_lock.h"
+#include "board.h"
 #include "ui.h"
 #include "zugang.h"
 #include "zeit.h"
@@ -94,7 +96,16 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         esp_mqtt_client_subscribe(s_client, t, 0);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");
-        esp_mqtt_client_publish(s_client, t, "1", 0, 1, 0);
+        {
+            /* Modell und Firmware-Version melden; Symcon schickt daraufhin die Konfiguration */
+            cJSON *h = cJSON_CreateObject();
+            cJSON_AddStringToObject(h, "modell", BOARD_MODELL);
+            cJSON_AddStringToObject(h, "version", esp_app_get_description()->version);
+            char *nutzlast = cJSON_PrintUnformatted(h);
+            esp_mqtt_client_publish(s_client, t, nutzlast ? nutzlast : "1", 0, 1, 0);
+            cJSON_free(nutzlast);
+            cJSON_Delete(h);
+        }
         break;
 
     case MQTT_EVENT_DISCONNECTED:

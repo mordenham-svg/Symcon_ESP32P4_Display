@@ -1,6 +1,7 @@
 /*
  * Wanddisplay
- *  Waveshare ESP32-P4-WIFI6-Touch-LCD-5 + HLK-LD2410C, angebunden an IP-Symcon (MQTT)
+ *  Waveshare ESP32-P4-WIFI6-Touch-LCD-5 oder -LCD-4B (siehe board.h)
+ *  + HLK-LD2410C, angebunden an IP-Symcon (MQTT)
  *
  *  - Oberflaeche (Seiten, Raster, Kacheln) kommt vom Symcon-Modul "Wanddisplay"
  *  - Radar erkennt Personen -> Hintergrundbeleuchtung blendet ein, Meldung an Symcon
@@ -13,12 +14,14 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
 #include "nvs_flash.h"
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
 #include "anzeige_lock.h"
 #include "bsp/display.h"
 
+#include "board.h"
 #include "einrichtung.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
@@ -165,6 +168,16 @@ void app_main(void)
             .mirror_y = 0,
         },
     };
+#if BOARD_BL_EN_GPIO >= 0
+    /* 4B: Freigabe der Hintergrundbeleuchtung setzt das Board-Paket nicht selbst */
+    gpio_config_t bl_en = {
+        .pin_bit_mask = 1ULL << BOARD_BL_EN_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&bl_en);
+    gpio_set_level(BOARD_BL_EN_GPIO, 1);
+#endif
+    ESP_LOGI(TAG, "Board %s (%s)", BOARD_MODELL, BOARD_NAME);
     bsp_display_start_with_config(&cfg);
     bsp_display_brightness_set(g_einst.hell_an);
 

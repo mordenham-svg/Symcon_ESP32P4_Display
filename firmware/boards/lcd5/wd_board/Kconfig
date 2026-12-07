@@ -1,0 +1,20 @@
+# Kennwerte des Boards lcd5 (nicht einstellbar; Auswahl über idf.py -DBOARD=...)
+config WD_BOARD_LCD5
+    bool
+    default y
+
+config WD_BOARD_MODELL
+    string
+    default "lcd5"
+
+config WD_BOARD_RADAR_RX_STD
+    int
+    default 21
+
+config WD_BOARD_RADAR_TX_STD
+    int
+    default 22
+
+config WD_BOARD_RADAR_OUT_STD
+    int
+    default 24

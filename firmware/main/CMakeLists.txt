@@ -4,4 +4,5 @@ idf_component_register(
     REQUIRES esp_driver_uart esp_driver_gpio esp_timer nvs_flash
              esp_wifi esp_netif esp_event mqtt json
              esp_http_server app_update mbedtls esp_app_format
+             wd_board
     EMBED_FILES "schriften/Montserrat-Medium.ttf" "schriften/fa-solid-900.ttf")
