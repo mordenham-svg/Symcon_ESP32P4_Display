@@ -70,7 +70,7 @@ static const char SEITE_A[] =
 
 static const char SEITE_B[] =
 "</table><div class=box><b>Firmware aktualisieren</b>"
-"<p>Datei <code>build/wanddisplay.bin</code> auswählen.</p>"
+"<p>Datei <code>" BOARD_BIN_DATEI "</code> auswählen.</p>"
 "<input type=file id=f accept='.bin'><br><button id=b onclick=los()>Hochladen</button>"
 "<progress id=p max=100 value=0 hidden></progress><div id=m></div></div>"
 "<script>"
@@ -173,18 +173,17 @@ static esp_err_t update(httpd_req_t *req)
                 return fehler(req, 0, "Das ist keine ESP32-Firmware (.bin).");
             }
             const esp_app_desc_t *neu = (const esp_app_desc_t *)(puf + off);
-            /* Projektname je Board: "wanddisplay" (5"), "wanddisplay-4b" (4B) */
+            /* Projektname je Board: "wanddisplay" (5"), "wanddisplay-4b" (4B), "wanddisplay-7" usw. */
             if (strcmp(neu->project_name, esp_app_get_description()->project_name) != 0) {
                 char projekt[sizeof(neu->project_name)];
                 strlcpy(projekt, neu->project_name, sizeof(projekt));
                 free(puf);
-                if (strcmp(projekt, BOARD_PROJEKT_LCD5) == 0) {
-                    return fehler(req, 0, "Diese Firmware ist für das 5-Zoll-Display (LCD-5), "
-                                          "dieses Gerät ist ein " BOARD_NAME ".");
-                }
-                if (strcmp(projekt, BOARD_PROJEKT_LCD4B) == 0) {
-                    return fehler(req, 0, "Diese Firmware ist für das 4-Zoll-Display (LCD-4B), "
-                                          "dieses Gerät ist ein " BOARD_NAME ".");
+                const char *fuer = board_projekt_display(projekt);
+                if (fuer) {
+                    char text[160];
+                    snprintf(text, sizeof(text), "Diese Firmware ist für %s, dieses Gerät ist ein " BOARD_NAME ".",
+                             fuer);
+                    return fehler(req, 0, text);
                 }
                 return fehler(req, 0, "Die Firmware gehört nicht zum Wanddisplay.");
             }

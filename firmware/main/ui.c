@@ -21,6 +21,8 @@
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "zugang.h"
 
 static const char *TAG = "ui";
 
@@ -74,6 +76,7 @@ static lv_obj_t *s_warte_lbl;
 static lv_obj_t *s_sperre;
 static lv_obj_t *s_dialog;
 static bool      s_konfiguriert;
+static bool      s_neustart;   /* Ausrichtung geaendert, Neustart laeuft */
 
 /* ------------------------------------------------------------------ Hilfen */
 
@@ -129,6 +132,40 @@ static schriften_t schriften_fuer(int spalten, int zeilen)
     if (n <= 4) return (schriften_t){schrift_symbol(44), schrift_text(28), 32};
     if (n <= 6) return (schriften_t){schrift_symbol(30), schrift_text(22), 24};
     return (schriften_t){schrift_symbol(22), schrift_text(16), 20};
+}
+
+/*
+ * Querformat: die Stufen oben sind fuer hochkant (bzw. quadratisch) abgestimmt.
+ * Quer sind die Zellen bei gleicher Zeilenzahl deutlich niedriger; dann so weit
+ * kleinere Stufen nehmen, bis Beschriftung, Symbol und Zustand uebereinander
+ * in eine Zelle passen. Hochkant bleibt alles wie bisher.
+ */
+static schriften_t schriften_fuer_flaeche(int spalten, int zeilen)
+{
+    schriften_t f = schriften_fuer(spalten, zeilen);
+    int32_t scr_b = lv_display_get_horizontal_resolution(NULL);
+    int32_t scr_h = lv_display_get_vertical_resolution(NULL);
+    if (scr_b <= scr_h) {
+        return f;
+    }
+    /* Seite: 20 px Rand oben/unten, Kopfzeile ca. 70 px, Abstaende im Raster */
+    int abstand = spalten > 5 || zeilen > 5 ? 8 : 16;
+    int32_t zelle_h = (scr_h - 40 - 70 - (zeilen - 1) * abstand) / zeilen;
+    static const int STUFEN_N[] = {2, 3, 4, 6, 8};
+    int start = 0;
+    while (start < 4 && STUFEN_N[start] < (spalten > zeilen ? spalten : zeilen)) {
+        start++;
+    }
+    for (int i = start; i < 5; i++) {
+        f = schriften_fuer(STUFEN_N[i], STUFEN_N[i]);
+        /* Innenabstand 2 x 8, zwei Zeilenabstaende 4, Beschriftung einzeilig */
+        int32_t bedarf = lv_font_get_line_height(f.icon) + lv_font_get_line_height(f.wert)
+                       + lv_font_get_line_height(schrift_text(f.text_max)) + 16 + 8;
+        if (bedarf <= zelle_h) {
+            break;
+        }
+    }
+    return f;
 }
 
 /* Schriftstufen fuer die Beschriftung (wenige feste Groessen: jede kostet Speicher) */
@@ -622,6 +659,64 @@ void ui_erstellen(void)
     sperre_erstellen();
 }
 
+static void neustart_timer(lv_timer_t *t)
+{
+    (void)t;
+    ESP_LOGI(TAG, "Neustart fuer neue Ausrichtung");
+    esp_restart();
+}
+
+/*
+ * Ausrichtung aus der Konfiguration. Der Adapter legt die Drehung (und die
+ * gedrehten Bildpuffer) nur beim Start fest; eine Aenderung wird daher im NVS
+ * gespeichert und das Display startet kontrolliert neu. Nach dem Neustart
+ * meldet es sich per "hallo", Symcon schickt die Konfiguration erneut.
+ * Liefert true, wenn neu gestartet wird (Oberflaeche dann nicht aufbauen).
+ */
+static bool ausrichtung_pruefen(const cJSON *root)
+{
+    if (s_neustart) {
+        return true;
+    }
+    const cJSON *a = cJSON_GetObjectItem(root, "ausrichtung");
+    if (!cJSON_IsString(a)) {
+        const cJSON *disp = cJSON_GetObjectItem(root, "display");
+        a = cJSON_IsObject(disp) ? cJSON_GetObjectItem(disp, "ausrichtung") : NULL;
+    }
+    if (!cJSON_IsString(a)) {
+        return false;   /* aeltere Modulversion: Ausrichtung bleibt */
+    }
+    bool quer;
+    if (strcmp(a->valuestring, "quer") == 0) {
+        quer = true;
+    } else if (strcmp(a->valuestring, "hoch") == 0) {
+        quer = false;
+    } else {
+        ESP_LOGW(TAG, "unbekannte Ausrichtung '%s' ignoriert", a->valuestring);
+        return false;
+    }
+    if (quer && BOARD_BREITE == BOARD_HOEHE) {
+        ESP_LOGW(TAG, "Ausrichtung quer auf quadratischem Display (%s) ignoriert", BOARD_MODELL);
+        return false;
+    }
+    if (quer == g_einst.quer) {
+        return false;
+    }
+    ESP_LOGW(TAG, "Ausrichtung %s -> %s: speichern und neu starten",
+             g_einst.quer ? "quer" : "hoch", quer ? "quer" : "hoch");
+    if (!ausrichtung_speichern(quer)) {
+        /* ohne Speichern kein Neustart, sonst entstuende eine Neustart-Schleife */
+        ESP_LOGE(TAG, "Ausrichtung nicht gespeichert, bleibe bei %s", g_einst.quer ? "quer" : "hoch");
+        return false;
+    }
+    s_neustart = true;
+    dialog_schliessen();
+    ui_meldung(quer ? "Ausrichtung wird auf quer umgestellt …" : "Ausrichtung wird auf hoch umgestellt …");
+    lv_timer_t *t = lv_timer_create(neustart_timer, 1500, NULL);
+    lv_timer_set_repeat_count(t, 1);
+    return true;
+}
+
 void ui_konfig_uebernehmen(const char *json)
 {
     cJSON *root = cJSON_Parse(json);
@@ -635,6 +730,13 @@ void ui_konfig_uebernehmen(const char *json)
     const cJSON *disp = cJSON_GetObjectItem(root, "display");
     if (cJSON_IsString(disp) && disp->valuestring[0] && strcmp(disp->valuestring, BOARD_MODELL) != 0) {
         ESP_LOGW(TAG, "Konfiguration ist fuer Display '%s', dieses ist '%s'", disp->valuestring, BOARD_MODELL);
+    }
+
+    /* "ausrichtung": "hoch" | "quer" (oben; zur Sicherheit auch in "display",
+     * falls das ein Objekt ist). Aenderung -> speichern und neu starten. */
+    if (ausrichtung_pruefen(root)) {
+        cJSON_Delete(root);
+        return;
     }
 
     const cJSON *anz = cJSON_GetObjectItem(root, "anzeige");
@@ -736,7 +838,7 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_set_grid_dsc_array(raster, spalten, zeilen);
         lv_obj_remove_flag(raster, LV_OBJ_FLAG_SCROLLABLE);
 
-        schriften_t f = schriften_fuer(sp, ze);
+        schriften_t f = schriften_fuer_flaeche(sp, ze);
         const cJSON *kj;
         cJSON_ArrayForEach(kj, kacheln) {
             if (zahl(kj, "s", 0) != s) {

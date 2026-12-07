@@ -92,3 +92,39 @@ void zugang_mqtt_uri(char *out, int n)
         snprintf(out, n, "mqtt://%s:%d", g_zugang.server, g_zugang.port);
     }
 }
+
+/* ---------------------------------------------------- Ausrichtung */
+
+static const char *NS_ANZEIGE = "anzeige";
+
+bool ausrichtung_laden(bool standard)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS_ANZEIGE, NVS_READONLY, &h) != ESP_OK) {
+        return standard;   /* noch nie gespeichert */
+    }
+    uint8_t quer = standard ? 1 : 0;
+    nvs_get_u8(h, "quer", &quer);
+    nvs_close(h);
+    return quer != 0;
+}
+
+bool ausrichtung_speichern(bool quer)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS_ANZEIGE, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "Ausrichtung: NVS nicht verfuegbar");
+        return false;
+    }
+    esp_err_t e = nvs_set_u8(h, "quer", quer ? 1 : 0);
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "Ausrichtung speichern fehlgeschlagen (%s)", esp_err_to_name(e));
+        return false;
+    }
+    ESP_LOGI(TAG, "Ausrichtung gespeichert: %s", quer ? "quer" : "hoch");
+    return true;
+}

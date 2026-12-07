@@ -5,3 +5,9 @@ sdkconfig
 sdkconfig.old
 sdkconfig.lcd4b
 sdkconfig.lcd4b.old
+sdkconfig.lcd7
+sdkconfig.lcd7.old
+sdkconfig.lcd8
+sdkconfig.lcd8.old
+sdkconfig.lcd10
+sdkconfig.lcd10.old

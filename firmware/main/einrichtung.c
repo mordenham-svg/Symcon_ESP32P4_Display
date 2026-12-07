@@ -25,11 +25,25 @@ static const char *TAG = "einrichtung";
 #define FARBE_LEISE       0x8a939e
 #define FARBE_FEHLER      0xff6b6b
 
-/* Tastaturhoehe: 5" (1280 hoch) 460 px, 4B (720 hoch) 380 px,
- * damit oberhalb noch das bearbeitete Feld sichtbar bleibt */
+/* Tastaturhoehe: hochkant (1280 hoch) 460 px, 4B (720 hoch) 380 px,
+ * quer (720/800 hoch, 1280 breit) 340 px - die Tasten sind dort breit genug;
+ * oberhalb bleibt so noch das bearbeitete Feld sichtbar */
 static int32_t tastatur_h(void)
 {
-    return lv_display_get_vertical_resolution(NULL) >= 1100 ? 460 : 380;
+    int32_t h = lv_display_get_vertical_resolution(NULL);
+    if (h >= 1100) {
+        return 460;
+    }
+    return lv_display_get_horizontal_resolution(NULL) > h ? 340 : 380;
+}
+
+/* Seitenrand: quer die Felder nicht ueber die volle Breite ziehen
+ * (bei 1280 px ca. 1000 px breite Spalte), sonst 36 px */
+static int32_t rand_seitlich(void)
+{
+    int32_t b = lv_display_get_horizontal_resolution(NULL);
+    int32_t r = (b - 1000) / 2;
+    return r > 36 ? r : 36;
 }
 
 enum { F_SSID, F_WPASS, F_SERVER, F_PORT, F_MUSER, F_MPASS, F_TOPIC, F_WEBPASS, F_ANZAHL };
@@ -326,7 +340,7 @@ void einrichtung_oeffnen(bool abbrechen_moeglich)
     s_form = lv_obj_create(s_scr);
     lv_obj_remove_style_all(s_form);
     lv_obj_set_size(s_form, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_pad_hor(s_form, 36, 0);
+    lv_obj_set_style_pad_hor(s_form, rand_seitlich(), 0);
     lv_obj_set_style_pad_ver(s_form, 32, 0);
     lv_obj_set_style_pad_row(s_form, 10, 0);
     lv_obj_set_flex_flow(s_form, LV_FLEX_FLOW_COLUMN);

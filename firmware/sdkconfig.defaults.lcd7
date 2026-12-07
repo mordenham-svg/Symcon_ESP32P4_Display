@@ -1,0 +1,5 @@
+# Zusatz für Waveshare ESP32-P4-WIFI6-Touch-LCD-X, 7" (idf.py -DBOARD=lcd7)
+# Das Board-Paket kennt alle drei Panels; Standard dort ist 10,1".
+CONFIG_BSP_LCD_TYPE_720_1280_7_INCH=y
+# 3 DPI-Framebuffer für TRIPLE_PARTIAL (auch bei gedrehter Anzeige, quer)
+CONFIG_BSP_LCD_DPI_BUFFER_NUMS=3

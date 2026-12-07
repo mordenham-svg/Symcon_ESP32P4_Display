@@ -28,3 +28,14 @@ bool zugang_speichern(const zugang_t *z);
 
 /* Baut "mqtt://server:port". */
 void zugang_mqtt_uri(char *out, int n);
+
+/*
+ * Ausrichtung der Anzeige (NVS-Namensraum "anzeige", Schluessel "quer").
+ * Wird von der Symcon-Konfiguration ("ausrichtung") gesetzt und beim Start
+ * gelesen, damit die Anzeige sofort richtig gedreht ist.
+ */
+/* Liefert die gespeicherte Ausrichtung (true = quer), sonst standard. */
+bool ausrichtung_laden(bool standard);
+
+/* Speichert die Ausrichtung dauerhaft; false bei Fehler. */
+bool ausrichtung_speichern(bool quer);

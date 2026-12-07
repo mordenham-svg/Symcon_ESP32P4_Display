@@ -107,10 +107,24 @@ menu "Wanddisplay"
                 Standard: Mitteleuropa mit Sommerzeit.
     endmenu
 
+    config WD_AUSRICHTUNG_QUER
+        bool "Standard-Ausrichtung quer (bis IP-Symcon eine Ausrichtung schickt)"
+        default y if WD_BOARD_LCDX
+        default n
+        help
+            Gilt nur, solange noch keine Ausrichtung gespeichert ist. Danach
+            bestimmt das Symcon-Modul die Ausrichtung ("ausrichtung" in der
+            Konfiguration); sie wird im NVS gespeichert und beim Start
+            angewendet. Quer = Anzeige um 90 Grad gedreht (die Panels sind
+            nativ hochkant). Bei quadratischen Displays (lcd4b) ohne Wirkung.
+            Standard: lcd7/lcd8/lcd10 quer, sonst hoch.
+
     config WD_ROTATE_180
         bool "Anzeige um 180 Grad drehen"
         default n
         help
             Einschalten, falls das Bild im Gehaeuse auf dem Kopf steht.
+            Wirkt hoch (0 -> 180 Grad) und quer (90 -> 270 Grad);
+            die Touch-Koordinaten werden mitgedreht.
 
 endmenu

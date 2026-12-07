@@ -1,0 +1,26 @@
+# Kennwerte des Boards lcd7 (nicht einstellbar; Auswahl über idf.py -DBOARD=...)
+# LCD-X-Familie: C6 per SDIO an GPIO14-19, GPIO24/25 = USB -> Radar-OUT an GPIO5
+# (Leiste J1, laut Schaltplan; am Gerät zu prüfen).
+config WD_BOARD_LCD7
+    bool
+    default y
+
+config WD_BOARD_LCDX
+    bool
+    default y
+
+config WD_BOARD_MODELL
+    string
+    default "lcd7"
+
+config WD_BOARD_RADAR_RX_STD
+    int
+    default 21
+
+config WD_BOARD_RADAR_TX_STD
+    int
+    default 22
+
+config WD_BOARD_RADAR_OUT_STD
+    int
+    default 5

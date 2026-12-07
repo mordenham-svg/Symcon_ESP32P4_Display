@@ -1,6 +1,6 @@
 /*
  * Wanddisplay
- *  Waveshare ESP32-P4-WIFI6-Touch-LCD-5 oder -LCD-4B (siehe board.h)
+ *  Waveshare ESP32-P4-WIFI6-Touch-LCD-5, -4B oder -LCD-7/8/10.1 (siehe board.h)
  *  + HLK-LD2410C, angebunden an IP-Symcon (MQTT)
  *
  *  - Oberflaeche (Seiten, Raster, Kacheln) kommt vom Symcon-Modul "Wanddisplay"
@@ -148,26 +148,68 @@ static void anzeige_task(void *arg)
     }
 }
 
+/*
+ * Drehung der Anzeige. Die Panels sind nativ hochkant; quer = 90 Grad im
+ * Uhrzeigersinn, mit WD_ROTATE_180 jeweils 180 Grad mehr (180 bzw. 270).
+ * Der Adapter legt die Drehung beim Start fest (Bildpuffer, logische
+ * Aufloesung); eine Aenderung wird deshalb mit einem Neustart wirksam.
+ */
+static esp_lv_adapter_rotation_t drehung_bestimmen(bool quer)
+{
+    int grad = quer ? 90 : 0;
+#if CONFIG_WD_ROTATE_180
+    grad += 180;
+#endif
+    switch (grad) {
+    case 90:  return ESP_LV_ADAPTER_ROTATE_90;
+    case 180: return ESP_LV_ADAPTER_ROTATE_180;
+    case 270: return ESP_LV_ADAPTER_ROTATE_270;
+    default:  return ESP_LV_ADAPTER_ROTATE_0;
+    }
+}
+
+/*
+ * Touch-Koordinaten passend zur Drehung. Der Adapter dreht nur das Bild,
+ * der Touch-Treiber (esp_lcd_touch) liefert Panel-Koordinaten (x 0..Breite,
+ * y 0..Hoehe) und rechnet erst spiegeln, dann tauschen:
+ *   90:  Bild px = B-1-ly, py = lx  ->  lx = py,     ly = B-px   (mirror_x + swap)
+ *   180: px = B-1-lx, py = H-1-ly   ->  mirror_x + mirror_y
+ *   270: px = ly, py = H-1-lx       ->  lx = H-py,   ly = px     (mirror_y + swap)
+ */
+static void touch_ausrichten(esp_lv_adapter_rotation_t drehung, bsp_display_cfg_t *cfg)
+{
+    cfg->touch_flags.swap_xy = (drehung == ESP_LV_ADAPTER_ROTATE_90 || drehung == ESP_LV_ADAPTER_ROTATE_270);
+    cfg->touch_flags.mirror_x = (drehung == ESP_LV_ADAPTER_ROTATE_90 || drehung == ESP_LV_ADAPTER_ROTATE_180);
+    cfg->touch_flags.mirror_y = (drehung == ESP_LV_ADAPTER_ROTATE_180 || drehung == ESP_LV_ADAPTER_ROTATE_270);
+}
+
 void app_main(void)
 {
     nvs_starten();
     bool eingerichtet = zugang_laden();
     web_ota_pruefen();
 
+    /* Ausrichtung: gespeicherte Vorgabe von Symcon, sonst Standard aus menuconfig.
+     * Quadratische Displays (lcd4b) werden nie gedreht. */
+#if CONFIG_WD_AUSRICHTUNG_QUER
+    g_einst.quer = ausrichtung_laden(true);
+#else
+    g_einst.quer = ausrichtung_laden(false);
+#endif
+    if (BOARD_BREITE == BOARD_HOEHE && g_einst.quer) {
+        ESP_LOGW(TAG, "quadratisches Display: Ausrichtung quer wird ignoriert");
+        g_einst.quer = false;
+    }
+
     bsp_display_cfg_t cfg = {
         .lv_adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG(),
-#if CONFIG_WD_ROTATE_180
-        .rotation = ESP_LV_ADAPTER_ROTATE_180,
-#else
-        .rotation = ESP_LV_ADAPTER_ROTATE_0,
-#endif
+        .rotation = drehung_bestimmen(g_einst.quer),
+        /* TRIPLE_PARTIAL unterstuetzt 90/270 Grad (braucht 3 DPI-Bildpuffer,
+         * CONFIG_BSP_LCD_DPI_BUFFER_NUMS=3); gedreht wird beim Kopieren in den
+         * Bildpuffer, LVGL zeichnet direkt in der gedrehten Aufloesung. */
         .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_TRIPLE_PARTIAL,
-        .touch_flags = {
-            .swap_xy = 0,
-            .mirror_x = 0,
-            .mirror_y = 0,
-        },
     };
+    touch_ausrichten(cfg.rotation, &cfg);
 #if BOARD_BL_EN_GPIO >= 0
     /* 4B: Freigabe der Hintergrundbeleuchtung setzt das Board-Paket nicht selbst */
     gpio_config_t bl_en = {
@@ -177,7 +219,8 @@ void app_main(void)
     gpio_config(&bl_en);
     gpio_set_level(BOARD_BL_EN_GPIO, 1);
 #endif
-    ESP_LOGI(TAG, "Board %s (%s)", BOARD_MODELL, BOARD_NAME);
+    ESP_LOGI(TAG, "Board %s (%s), Ausrichtung %s, Drehung %d Grad",
+             BOARD_MODELL, BOARD_NAME, g_einst.quer ? "quer" : "hoch", (int)cfg.rotation);
     bsp_display_start_with_config(&cfg);
     bsp_display_brightness_set(g_einst.hell_an);
 

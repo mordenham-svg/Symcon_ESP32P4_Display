@@ -1,0 +1,10 @@
+# Board-Paket Waveshare ESP32-P4-WIFI6-Touch-LCD-X, hier 10,1" (800x1280, JD9365, Touch GT911).
+# Ein Paket für 7"/8"/10,1"; das Panel wählt CONFIG_BSP_LCD_TYPE_800_1280_10_1_INCH
+# in sdkconfig.defaults.lcd10. Verlangt ESP-IDF >= 5.5.5, nutzt esp_lvgl_adapter
+# (gleiche bsp_display_cfg_t wie das 5"- und das 4B-Paket).
+dependencies:
+  idf:
+    version: ">=5.5.5,<6.0"
+  waveshare/esp32_p4_wifi6_touch_lcd_x:
+    version: "~2.0.4"
+    public: true

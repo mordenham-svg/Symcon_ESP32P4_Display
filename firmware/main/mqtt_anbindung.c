@@ -10,6 +10,7 @@
 #include "bsp/esp-bsp.h"
 #include "anzeige_lock.h"
 #include "board.h"
+#include "einstellungen.h"
 #include "ui.h"
 #include "zugang.h"
 #include "zeit.h"
@@ -97,10 +98,12 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");
         {
-            /* Modell und Firmware-Version melden; Symcon schickt daraufhin die Konfiguration */
+            /* Modell, Firmware-Version und aktuelle Ausrichtung melden;
+             * Symcon schickt daraufhin die Konfiguration */
             cJSON *h = cJSON_CreateObject();
             cJSON_AddStringToObject(h, "modell", BOARD_MODELL);
             cJSON_AddStringToObject(h, "version", esp_app_get_description()->version);
+            cJSON_AddStringToObject(h, "ausrichtung", g_einst.quer ? "quer" : "hoch");
             char *nutzlast = cJSON_PrintUnformatted(h);
             esp_mqtt_client_publish(s_client, t, nutzlast ? nutzlast : "1", 0, 1, 0);
             cJSON_free(nutzlast);
