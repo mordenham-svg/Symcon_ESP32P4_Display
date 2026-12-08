@@ -272,6 +272,18 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv-kal-zeit { opacity: 0.75; line-height: 1.219; }
 .dv-kal-titel { line-height: 1.219; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .dv-kal-leer { opacity: 0.6; margin: auto; }
+/* werte (schnittstelle-kacheln-5.md 5): Reihen Name/Wert, 2 × 2 oder untereinander */
+.dv-werte { position: absolute; inset: 0; overflow: hidden; text-align: left; }
+.dv-werte-gitter { position: absolute; left: 16px; right: 16px; bottom: 8px; display: grid; align-content: center; }
+.dv-werte-reihe { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; overflow: hidden; }
+.dv-werte-reihe.unter { flex-direction: column; align-items: stretch; justify-content: center; gap: 0; }
+.dv-werte-name { display: flex; align-items: baseline; gap: 0.35em; min-width: 0; opacity: 0.7; line-height: 1.219; white-space: nowrap; overflow: hidden; }
+.dv-werte-sym { flex: none; font-family: "P4Symbol", sans-serif; }
+.dv-werte-nt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.dv-werte-wert { line-height: 1.219; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: none; max-width: 100%; }
+.dv-werte-reihe:not(.unter) .dv-werte-wert { text-align: right; }
+.rolle-details .symbol-knopf { flex: 1 1 0; min-width: 0; }
+.rolle-details .symbol-knopf .og-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* Diagramme: Legende oben (Farbpunkt + Text) */
 .dv-legende { position: absolute; left: 16px; right: 16px; display: flex; gap: 0 1em; overflow: hidden; white-space: nowrap; line-height: 1.219; opacity: 0.9; }
 .dv-leg { display: inline-flex; align-items: center; gap: 0.35em; min-width: 0; flex: 0 1 auto; }

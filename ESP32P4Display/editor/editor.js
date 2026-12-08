@@ -32,9 +32,11 @@ const TYPEN = [
   ['balken', 'Balkendiagramm'], ['linie', 'Liniendiagramm'],
   ['kalender', 'Kalender'], ['kamera', 'Kamera'],
   ['spotify', 'Spotify'], ['spotify_fav', 'Spotify-Favorit'],
+  ['werte', 'Werte'],
 ];
-// Kacheltypen mit eigener Zeichnung (Daten aus api=vorschau bzw. Kamerabild), ohne Variable (schnittstelle-kacheln-3.md 1)
-const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera', 'spotify']);
+// Kacheltypen mit eigener Zeichnung (Daten aus api=vorschau bzw. Kamerabild, werte: api=werte), ohne Kachel-Variable
+// (schnittstelle-kacheln-3.md 1, schnittstelle-kacheln-5.md)
+const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera', 'spotify', 'werte']);
 const DIAGRAMM = new Set(['balken', 'linie']);
 const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, linie: { b: 2, h: 1 }, kalender: { b: 1, h: 1 }, kamera: { b: 1, h: 1 },
   spotify: { b: 2, h: 1 }, spotify_fav: { b: 1, h: 1 } };
@@ -366,6 +368,9 @@ const energieStandard = (typ) => (typ === 'balken'
 const kalenderStandard = () => ({ instanz: (bibliothek.kalender[0] || {}).id || 0, tage: 7, max: 6 });
 const leereReihe = () => ({ variable: 0, name: '', farbe: -1, art: 'wert' });
 const diagrammStandard = () => ({ zeitraum: '24h', gestapelt: false, legende: true, reihen: Array.from({ length: MAX_REIHEN }, leereReihe) });
+// Werte-Kachel (schnittstelle-kacheln-5.md 2): im Editor immer genau 4 Reihen
+const leererWert = () => ({ variable: 0, name: '', symbol: '', farbe: -1 });
+const werteStandard = () => ({ reihen: Array.from({ length: MAX_REIHEN }, leererWert) });
 const kameraStandard = () => ({ ...KAMERA_STANDARD });
 const spotifyErste = () => ((bibliothek.spotify || [])[0] || {}).id || 0;
 const spotifyStandard = () => ({ instanz: spotifyErste(), intervall: 5, cover: true, favoriten: [] });
@@ -385,6 +390,19 @@ function diagrammNormal(roh) {
   while (r.length < MAX_REIHEN) r.push(leereReihe());
   d.reihen = r;
   return d;
+}
+
+/** Block „werte“ (kacheln-5 2) vervollständigen; immer genau 4 Reihen */
+function werteNormal(roh) {
+  const w = istObjekt(roh) ? { ...roh } : {};
+  const r = (Array.isArray(w.reihen) ? w.reihen : []).slice(0, MAX_REIHEN).map((x) => {
+    const q = istObjekt(x) ? x : {};
+    return { ...q, variable: Math.max(0, ganz(q.variable, 0)), name: q.name == null ? '' : String(q.name).slice(0, MAX_TEXT),
+      symbol: q.symbol == null ? '' : String(q.symbol), farbe: ganz(q.farbe, -1) };
+  });
+  while (r.length < MAX_REIHEN) r.push(leererWert());
+  w.reihen = r;
+  return w;
 }
 
 function kameraNormal(roh) {
@@ -465,6 +483,7 @@ function optionenNormal(roh) {
     o.kalender = { ...kal, instanz: ganz(kal.instanz, 0), tage: grenze(ganz(kal.tage, 7), 1, 31), max: grenze(ganz(kal.max, 6), 1, 20) };
   }
   if (hat(o, 'diagramm')) o.diagramm = diagrammNormal(o.diagramm);
+  if (hat(o, 'werte')) o.werte = werteNormal(o.werte);
   if (hat(o, 'kamera')) o.kamera = kameraNormal(o.kamera);
   if (hat(o, 'spotify')) o.spotify = spotifyNormal(o.spotify);
   return o;
@@ -506,9 +525,10 @@ function kachelNormal(roh) {
   return k;
 }
 
-/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera, spotify) */
+/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera, spotify, werte) */
 function typOptionen(k) {
   const o = k.optionen;
+  if (k.typ === 'werte' && !o.werte) o.werte = werteStandard();
   if (k.typ === 'energie' && !o.energie) o.energie = energieStandard('energie');
   if (DIAGRAMM.has(k.typ) && !o.diagramm) o.diagramm = diagrammStandard();
   if (k.typ === 'kalender' && !o.kalender) o.kalender = kalenderStandard();
@@ -1369,7 +1389,62 @@ function kalenderInhalt(k, p, B, H, f) {
   return [box];
 }
 
-/** energie / balken / linie / kalender / kamera / spotify */
+/** Belegte Werte-Reihen (kacheln-5 2: Variable > 0 und vorhanden) mit Index i */
+function belegteWerte(k) {
+  const w = (k.optionen && k.optionen.werte) || {};
+  const da = (id) => bibIndex.has(id) || hat(werte, id) || !bibliothek.objekte.length;
+  return (w.reihen || []).map((r, i) => ({ ...r, i })).filter((r) => r.variable > 0 && da(r.variable));
+}
+
+/** werte (kacheln-5 5): Überschrift, bis 4 Reihen Name (klein, Symbol davor) und Wert (groß);
+ *  breiter als hoch und n ≥ 3 → 2 × 2, sonst untereinander; 1 × 1: Name links, Wert rechts in einer Zeile */
+function werteInhalt(k, B, H, f) {
+  const belegt = belegteWerte(k);
+  const zeilen = belegt.length ? belegt.map((r) => {
+    const w = hat(werte, r.variable) ? werte[r.variable] : null;
+    const o = bibIndex.get(r.variable);
+    return { name: r.name || (o && o.name) || `#${r.variable}`, symbol: r.symbol, farbe: r.farbe,
+      text: w && w.wert != null && w.wert !== '' ? String(w.wert) : '–' };
+  }) : [{ name: 'Temperatur', symbol: 'temperature-half', farbe: -1, text: '21,5 °C' }];   // ohne Variable: Beispiel
+  const box = el('div', { class: 'dv-werte' });
+  const titel = titelZeile(k, f);
+  if (titel) box.append(titel);
+  const th = titel ? Math.round(titelPx(f) * ZEILE_TEXT) + 4 : 0;
+  const n = zeilen.length;
+  const raster = k.b > k.h && n >= 3;
+  const sp = raster ? 2 : 1, ze = raster ? 2 : n;
+  const lueckeX = 16, lueckeY = 4;
+  const cw = (B - 32 - (sp - 1) * lueckeX) / sp;
+  const ch = Math.max(10, (H - 16 - th - (ze - 1) * lueckeY) / ze);
+  const eins = k.b === 1 && k.h === 1;
+  // größte Schriftstufe, bei der alle Reihen ohne Rollen passen (untereinander bevorzugt, sonst nebeneinander)
+  const namePx = (s) => TEXT_STUFEN.find((x) => x <= Math.round(s * 0.6)) || TEXT_STUFEN[TEXT_STUFEN.length - 1];
+  const breitesterWert = (s) => Math.max(...zeilen.map((z) => textBreite(z.text, s)));
+  let wahl = null;
+  for (const s of TEXT_STUFEN) {
+    const np = namePx(s);
+    const wb = breitesterWert(s);
+    if (!eins && zeilenHoehe(np) + zeilenHoehe(s) <= ch && wb <= cw) { wahl = { s, np, unter: true }; break; }
+    if (zeilenHoehe(s) <= ch && wb <= cw * 0.6) { wahl = { s, np, unter: false }; break; }
+  }
+  if (!wahl) { const s = TEXT_STUFEN[TEXT_STUFEN.length - 1]; wahl = { s, np: s, unter: false }; }
+  const gitter = el('div', { class: 'dv-werte-gitter', style: {
+    top: (8 + th) + 'px', gridTemplateColumns: `repeat(${sp}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${ze}, ${ch}px)`,
+    columnGap: lueckeX + 'px', rowGap: lueckeY + 'px' } });
+  for (const z of zeilen) {
+    const cp = symbolCode(z.symbol);
+    gitter.append(el('div', { class: 'dv-werte-reihe' + (wahl.unter ? ' unter' : '') },
+      el('div', { class: 'dv-werte-name', style: { fontSize: wahl.np + 'px' } },
+        cp ? el('span', { class: 'dv-werte-sym', text: glyphe(cp) }) : null,
+        el('span', { class: 'dv-werte-nt', text: z.name })),
+      el('div', { class: 'dv-werte-wert', text: z.text, style: { fontSize: wahl.s + 'px', color: z.farbe >= 0 ? hex(z.farbe) : null } })));
+  }
+  box.append(gitter);
+  if (!belegt.length) box.append(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: 'Keine Variable zugeordnet – das Display zeigt „Keine Werte“.' }));
+  return [box];
+}
+
+/** energie / balken / linie / kalender / kamera / spotify / werte */
 function spezialElement(k, breite, hoehe, f) {
   const bg = k.farbe >= 0 ? k.farbe : FARBE_KACHEL;
   const tf = textFarbe(bg);
@@ -1378,6 +1453,10 @@ function spezialElement(k, breite, hoehe, f) {
   } });
   if (k.typ === 'kamera') {
     e.append(...kameraInhalt(k, breite, hoehe, f).filter(Boolean));
+    return e;
+  }
+  if (k.typ === 'werte') {
+    e.append(...werteInhalt(k, breite, hoehe, f));
     return e;
   }
   const d = vorschauDaten(k);
@@ -1752,6 +1831,8 @@ const VORLAGEN = [
       { op: '>=', wert: '25', text: '{wert} – warm', farbe: 0xe74c3c, symbol: 'temperature-full' },
       { op: '<', wert: '18', text: '{wert} – kalt', farbe: 0x3498db, symbol: 'temperature-low' },
       { op: '*', wert: '', text: '', farbe: -1, symbol: '' }] } }) },
+  { name: 'Anzeige Werte', info: 'bis 4 Werte mit Namen', symbol: 'list',
+    kachel: () => ({ typ: 'werte', text: '', b: 2, optionen: { werte: werteStandard() } }) },
   { name: 'Energiefluss', info: 'PV, Netz, Akku, Haus …', symbol: 'bolt',
     kachel: () => ({ typ: 'energie', text: 'Energie', b: 2, h: 2, optionen: { energie: energieStandard('energie') } }) },
   { name: 'Balkendiagramm', info: 'bis 4 Variablen, Zeitraum, Legende', symbol: 'chart-column',
@@ -1902,6 +1983,7 @@ function zugBewegen(e) {
   }
   if (zug.art === 'groesse') return groesseBewegen(e);
   geistBewegen(e.clientX, e.clientY);
+  zug.werteZiel = null;
   // Bibliotheksvariable auf ein Ablagefeld im Einstellungsfeld (Variable, Energie-Rolle)
   if (zug.art === 'bib' && zug.obj) {
     const unter = document.elementFromPoint(e.clientX, e.clientY);
@@ -1915,6 +1997,18 @@ function zugBewegen(e) {
   const s = zustand.seiten[u.seite];
   const g = rasterGeometrie(s.spalten, s.zeilen);
   const c = zelleBei(g, u.px, u.py);
+  // Bibliotheksvariable über einer Werte-Kachel: erste freie Reihe füllen (kacheln-5 6)
+  if (zug.art === 'bib' && zug.obj && zug.obj.objekt === 'variable') {
+    const wk = zustand.kacheln.find((x) => x.typ === 'werte' && x.seite === u.seite
+      && c.x >= x.x && c.x < x.x + x.b && c.y >= x.y && c.y < x.y + x.h);
+    if (wk) {
+      const frei = wk.optionen.werte.reihen.some((x) => !(x.variable > 0));
+      zug.werteZiel = wk;
+      zug.ziel = null;
+      zielMarke(u.seite, { x: wk.x, y: wk.y, b: wk.b, h: wk.h }, frei, frei ? 'Wert hinzufügen' : 'Werte voll');
+      return;
+    }
+  }
   const k = zug.kachel;
   const r = { x: c.x - zug.griff.x, y: c.y - zug.griff.y, b: k.b, h: k.h };
   // passt die Kachel nicht ins neue Raster, aber 1×1 schon: nichts erzwingen (rot zeigen)
@@ -1971,6 +2065,7 @@ function zugEnde(e, abbruch) {
     return;
   }
   if (!abbruch && z.ablage && ablagen.has(z.ablage)) { ablagen.get(z.ablage)(z.obj); return; }
+  if (!abbruch && z.werteZiel) { werteAblegen(z.werteZiel, z.obj); return; }
   const t = z.ziel;
   if (abbruch || !t || !t.ok) {
     if (z.quelle) z.quelle.classList.remove('wird-gezogen');
@@ -2065,7 +2160,8 @@ function platziertZaehlen() {
   for (const k of zustand.kacheln) {
     const quellen = (k.optionen && k.optionen.energie && k.optionen.energie.quellen) || [];
     const reihen = (k.optionen && k.optionen.diagramm && k.optionen.diagramm.reihen) || [];
-    for (const id of [k.variable, k.skript, ...quellen.map((q) => q.variable), ...reihen.map((r) => r.variable)]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
+    const wr = (k.optionen && k.optionen.werte && k.optionen.werte.reihen) || [];
+    for (const id of [k.variable, k.skript, ...quellen.map((q) => q.variable), ...reihen.map((r) => r.variable), ...wr.map((r) => r.variable)]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
   }
   const kopf = zustand.kopf || {};
   for (const id of [kopf.temperatur, kopf.text]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
@@ -2655,6 +2751,59 @@ function diagrammAbschnitt(c, k) {
   c.append(el('p', { class: 'einst-hinweis klein', text: 'Art „Zähler“ = Verbrauch je Intervall (Archiv-Aggregation Zähler), „Wert“ = Mittelwert. Vorbelegung aus dem Archiv. Legende: leer = Variablenname, dazu Summe bzw. aktueller Wert.' }));
 }
 
+/** Eine Zeile der Werte-Kachel: Variable, Name, Symbol, Farbe, „ד leert die Zeile (kacheln-5 6) */
+function werteZeile(k, i) {
+  const r = k.optionen.werte.reihen[i];
+  const setz = (fn, gruppe, extra = []) => kachelSetzen(k, () => fn(k.optionen.werte.reihen[i]), gruppe ? `w${i}${gruppe}` : null, extra);
+  const variableSetzen = (id) => {
+    aendern(() => { k.optionen.werte.reihen[i].variable = id; });
+    werteHolen();
+  };
+  const o = r.variable > 0 ? bibIndex.get(r.variable) : null;
+  const box = el('div', { class: 'rolle' + (r.variable > 0 ? ' belegt' : '') },
+    el('div', { class: 'rolle-kopf' },
+      el('span', { class: 'rolle-name', text: `Wert ${i + 1}` }),
+      el('span', { class: 'rolle-id', text: r.variable > 0 ? '' : 'leer' }),
+      r.variable > 0 || r.name || r.symbol || r.farbe >= 0
+        ? el('button', { class: 'knopf knopf-icon knopf-flach', text: '×', title: 'Zeile leeren',
+          onclick: () => aendern(() => { k.optionen.werte.reihen[i] = leererWert(); }) }) : null));
+  box.append(variablenFeld(r.variable, variableSetzen));
+  if (r.variable > 0) {
+    box.append(el('input', { type: 'text', class: 'rolle-name-feld', value: r.name, maxlength: String(MAX_TEXT),
+      placeholder: `Name (leer = ${o && o.name ? o.name : 'Variablenname'})`,
+      oninput: (e) => setz((x) => { x.name = e.target.value.slice(0, MAX_TEXT); }, 'name') }));
+    box.append(el('div', { class: 'rolle-details' },
+      symbolKnopf(r.symbol, (nm) => aendern(() => { k.optionen.werte.reihen[i].symbol = nm; })),
+      farbWahl(r.farbe, 0xffffff, (v) => setz((x) => { x.farbe = v; }, 'farbe'))));
+    if (r.symbol && !symbolCode(r.symbol)) box.append(el('div', { class: 'feld-fehler', text: 'Unbekanntes Symbol – wird nicht angezeigt.' }));
+  }
+  return box;
+}
+
+function werteAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Werte' }));
+  const n = belegteWerte(k).length;
+  c.append(el('div', { class: n ? 'einst-hinweis klein' : 'feld-warnung',
+    text: n ? `${n} von ${MAX_REIHEN} Werten belegt. Unbelegte Zeilen werden nicht angezeigt.`
+      : 'Bis zu 4 Variablen zuordnen (suchen oder aus der Bibliothek auf die Zeile oder die Kachel ziehen). Ohne Variable zeigt das Display „Keine Werte“.' }));
+  k.optionen.werte.reihen.forEach((_, i) => c.append(werteZeile(k, i)));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Wert = formatierter Text aus Symcon (Profil/Darstellung). Name: leer = Variablenname. Farbe = Textfarbe des Werts (Standard weiß).' }));
+}
+
+/** Bibliotheksvariable auf eine Werte-Kachel gezogen: erste freie Reihe füllen (kacheln-5 6) */
+function werteAblegen(k, o) {
+  if (o.objekt !== 'variable') return meldung('Auf eine Werte-Kachel passen nur Variablen.', true);
+  const reihen = k.optionen.werte.reihen;
+  const i = reihen.findIndex((r) => !(r.variable > 0));
+  if (i < 0) return meldung(`Alle ${MAX_REIHEN} Werte sind belegt – zuerst eine Zeile leeren.`, true);
+  aendern(() => {
+    k.optionen.werte.reihen[i] = { ...leererWert(), variable: ganz(o.id, 0) };
+    ui.auswahl = k._uid;
+  });
+  werteHolen();
+  meldung(`„${o.name || o.id}“ als Wert ${i + 1} eingetragen.`);
+}
+
 function kameraAbschnitt(c, k) {
   c.append(el('div', { class: 'einst-abschnitt', text: 'Kamera' }));
   const cam = k.optionen.kamera;
@@ -2926,6 +3075,7 @@ function renderEinstellungen() {
   if (k.typ === 'kalender') kalenderAbschnitt(c, k);
   if (k.typ === 'kamera') kameraAbschnitt(c, k);
   if (k.typ === 'spotify' || k.typ === 'spotify_fav') spotifyAbschnitt(c, k);
+  if (k.typ === 'werte') werteAbschnitt(c, k);
 
   // Position und Größe
   c.append(el('div', { class: 'einst-abschnitt', text: 'Position und Größe' }));
@@ -3127,6 +3277,7 @@ async function werteHolen() {
   const ids = Array.from(new Set([
     ...zustand.kacheln.map((k) => k.variable),
     ...zustand.kacheln.flatMap((k) => ((k.optionen && k.optionen.diagramm && k.optionen.diagramm.reihen) || []).map((r) => r.variable)),
+    ...zustand.kacheln.flatMap((k) => ((k.optionen && k.optionen.werte && k.optionen.werte.reihen) || []).map((r) => r.variable)),
     kopf.temperatur, kopf.text,
   ].filter((v) => v > 0)));
   if (!ids.length) return;

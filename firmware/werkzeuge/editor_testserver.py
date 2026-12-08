@@ -54,9 +54,9 @@ CONTENT_TYPES = {
     ".png": "image/png",
 }
 TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "linie", "kalender", "kamera",
-         "spotify", "spotify_fav"}
+         "spotify", "spotify_fav", "werte"}
 OHNE_VARIABLE = {"frei", "energie", "balken", "linie", "kalender", "kamera", "taster",
-                 "spotify", "spotify_fav"}   # Variable nicht noetig
+                 "spotify", "spotify_fav", "werte"}   # Variable nicht noetig
 ZUSTAND_OPS = {"=", "!=", "<", "<=", ">", ">=", "*"}
 TREND_STUNDEN = {0, 1, 6, 24, 168}
 # Instanzen des Moduls „Kalender“ (schnittstelle-kacheln-2.md 3.1)
@@ -560,6 +560,18 @@ def diagramm_seite(seite, pos):
     ]
 
 
+def werte_kachel(seite, x, y, b=2, h=1):
+    """Werte-Kachel (schnittstelle-kacheln-5.md) mit 3 belegten Reihen und einer leeren."""
+    def reihe(raum, name, anzeige="", symbol="", farbe=-1):
+        return {"variable": finde(raum, name)["id"], "name": anzeige, "symbol": symbol, "farbe": farbe}
+    return freie_kachel(seite, x, y, "werte", "Klima", b=b, h=h, optionen={"werte": {"reihen": [
+        reihe("Garten", "Außentemperatur", "Außen", "temperature-half", 0x7DD3FC),
+        reihe("Wohnzimmer", "Temperatur", "Wohnzimmer", "couch"),
+        reihe("Bad", "Luftfeuchtigkeit", "", "droplet"),
+        {"variable": 0, "name": "", "symbol": "", "farbe": -1},
+    ]}})
+
+
 def musik_seite(seite, pos):
     """Kacheln der Beispielseite „Musik“: spotify (2 x 2 bzw. 2 x 1) und Spotify-Favoriten; pos: Name -> (x, y)."""
     inst = SPOTIFY[0]["id"]
@@ -580,7 +592,7 @@ def musik_seite(seite, pos):
 
 LAYOUT = {
     "seiten": [
-        {"name": "Start", "spalten": 2, "zeilen": 3},
+        {"name": "Start", "spalten": 2, "zeilen": 4},
         {"name": "Licht", "spalten": 3, "zeilen": 4},
         {"name": "Energie", "spalten": 2, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 2, "zeilen": 5},
@@ -594,6 +606,7 @@ LAYOUT = {
         kachel(0, 1, 1, "Garten", "Außentemperatur", "anzeige", text="Außen"),
         kachel(0, 0, 2, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
         kachel(0, 1, 2, "Szenen", "Alles aus", "taster", farbe=0x5a2a2a),
+        werte_kachel(0, 0, 3),
         kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
         kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
         kachel(1, 2, 0, "Flur", "Deckenlicht", "schalter", text="Flur"),
@@ -624,6 +637,7 @@ LAYOUT_LCD4B = {
         kachel(0, 0, 1, "Garten", "Außentemperatur", "anzeige", b=2, text="Außen"),
         kachel(0, 2, 1, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
         kachel(0, 0, 2, "Szenen", "Alles aus", "taster", farbe=0x5a2a2a),
+        werte_kachel(0, 1, 2),
         kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
         kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
         kachel(1, 0, 1, "Garten", "Gartenbeleuchtung", "schalter", b=2, text="Garten", farbe_aktiv=0x4caf50),
@@ -644,7 +658,7 @@ LAYOUT_LCD4B = {
 # Beispiel-Layout fuer Querformat (lcd7/lcd8/lcd10, Standard; z. B. 1280 x 800)
 LAYOUT_QUER = {
     "seiten": [
-        {"name": "Start", "spalten": 4, "zeilen": 3},
+        {"name": "Start", "spalten": 4, "zeilen": 4},
         {"name": "Licht", "spalten": 5, "zeilen": 3},
         {"name": "Energie", "spalten": 4, "zeilen": 2},
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 3},
@@ -662,6 +676,7 @@ LAYOUT_QUER = {
         kachel(0, 1, 2, "Szenen", "Gute Nacht", "taster"),
         kachel(0, 2, 2, "Szenen", "Kino", "taster"),
         kachel(0, 3, 2, "Garten", "Gartenbeleuchtung", "schalter", text="Garten", farbe_aktiv=0x4caf50),
+        werte_kachel(0, 0, 3),
         kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
         kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
         kachel(1, 2, 0, "Flur", "Deckenlicht", "schalter", text="Flur"),
@@ -788,6 +803,33 @@ def optionen_pruefen(i, opt, typ, warnungen):
                 warnungen.append(f"Kachel {i}: Variable #{v} der Reihe {n} wird nicht archiviert")
         if typ in ("balken", "linie") and not any(isinstance(r, dict) and r.get("variable", 0) > 0 for r in reihen):
             warnungen.append(f"Kachel {i}: Diagramm ohne Variable")
+    if typ == "werte":
+        # schnittstelle-kacheln-5.md 2: immer 4 Reihen; keine Zustaende/Trend (wie Modul verworfen)
+        w = opt.get("werte") or {}
+        reihen = w.get("reihen", []) if isinstance(w, dict) else None
+        if not isinstance(reihen, list) or len(reihen) > 4:
+            return None, f"Kachel {i}: höchstens 4 Werte erlaubt"
+        liste, belegt = [], 0
+        for n, r in enumerate(reihen, 1):
+            if not isinstance(r, dict):
+                return None, f"Kachel {i}, Wert {n}: ungültig"
+            v, f = r.get("variable", 0), r.get("farbe", -1)
+            name, sym = r.get("name", ""), r.get("symbol", "")
+            if not ist_int(v) or v < 0 or not ist_int(f) or not -1 <= f <= 0xFFFFFF                     or not isinstance(name, str) or len(name) > 47 or not isinstance(sym, str) or len(sym) > 63:
+                return None, f"Kachel {i}, Wert {n}: ungültig"
+            if v > 0 and v not in NACH_ID:
+                warnungen.append(f"Kachel {i}, Wert {n}: Die Variable #{v} gibt es nicht (mehr).")
+            elif v > 0:
+                belegt += 1
+            liste.append({"variable": v, "name": name, "symbol": sym, "farbe": f})
+        while len(liste) < 4:
+            liste.append({"variable": 0, "name": "", "symbol": "", "farbe": -1})
+        if not belegt:
+            warnungen.append(f"Kachel {i}: keine Variable zugeordnet")
+        opt = {k: v for k, v in opt.items() if k not in ("zustaende", "trend")}
+        opt["werte"] = {"reihen": liste}
+    elif "werte" in opt:
+        opt = {k: v for k, v in opt.items() if k != "werte"}   # wie Modul: Reste nach Typwechsel verwerfen
     if typ == "kamera" or "kamera" in opt:
         c = opt.get("kamera") or {}
         if not isinstance(c, dict) or not all(isinstance(c.get(f, ""), str) for f in ("url", "benutzer", "passwort")):

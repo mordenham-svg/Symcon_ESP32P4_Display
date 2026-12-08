@@ -15,6 +15,7 @@ declare(strict_types=1);
  *   <basis>/energie/<id>  Symcon -> Display  Energie-Pakete (docs/energie-kacheln.md 2.2)
  *   <basis>/diagramm/<id> Symcon -> Display  Balken-/Liniendiagramm (docs/schnittstelle-kacheln-3.md 3.3, retained)
  *   <basis>/kalender/<id> Symcon -> Display  {"v":1,"ts":..,"t":[{"s","e","g","ti","o","f"}]} (retained)
+ *   <basis>/werte/<id>    Symcon -> Display  {"w":["21,5 °C","48 %"]} (docs/schnittstelle-kacheln-5.md 4, retained)
  *   <basis>/spotify/<id>  Symcon -> Display  Spotify-Zustand (docs/schnittstelle-kacheln-4.md 4, retained)
  *   <basis>/spotify/<id>/liste  Symcon -> Display  Geraete/Favoriten fuers Vollbild (nicht retained)
  *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","text":"..","zeit":1733500000} Kopfzeile (retained)
@@ -60,7 +61,7 @@ class ESP32P4Display extends IPSModule
     private const MAX_TEXT = 47;
     private const MAX_SYMBOL = 63;
     private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'linie',
-        'kalender', 'kamera', 'spotify', 'spotify_fav'];
+        'kalender', 'kamera', 'spotify', 'spotify_fav', 'werte'];
 
     /** Archive Control (Kerninstanz) und Modul "Kalender" (Ordner Kalender/) */
     private const ARCHIV_MODUL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
@@ -193,6 +194,11 @@ class ESP32P4Display extends IPSModule
                 }
             } elseif ($typ === 'kalender') {
                 $vids[] = $this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0));
+            } elseif ($typ === 'werte') {
+                // alle belegten Reihen (kacheln-5 4); doppelte Variablen werden unten nur einmal registriert
+                foreach ($this->werteBelegt($k) as $r) {
+                    $vids[] = $r['vid'];
+                }
             } elseif ($typ === 'spotify' || $typ === 'spotify_fav') {
                 // CurrentTrack/Action/Volume/Device der Spotify-Instanz -> sofort neu abfragen (kacheln-4 3)
                 foreach (self::SPOTIFY_IDENTS as $ident) {
@@ -283,6 +289,14 @@ class ESP32P4Display extends IPSModule
                 $o = $this->optionen($k);
                 if ($this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0)) === $SenderID) {
                     $this->kalenderSenden($id, $k);
+                }
+            } elseif ($typ === 'werte') {
+                // eine Variable kann in mehreren Reihen/Kacheln vorkommen: je Kachel einmal senden
+                foreach ($this->werteBelegt($k) as $r) {
+                    if ($r['vid'] === $SenderID) {
+                        $this->werteSenden($id, $k, false);
+                        break;
+                    }
                 }
             }
         }
@@ -844,7 +858,7 @@ class ESP32P4Display extends IPSModule
         return is_array($o) ? $o : [];
     }
 
-    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify. */
+    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify, werte. */
     private function konfigZusatz(array $eintrag, array $k): array
     {
         $o = $this->optionen($k);
@@ -929,6 +943,13 @@ class ESP32P4Display extends IPSModule
             $eintrag['spotify']['fav'] = 0;
         } elseif ($typ === 'spotify_fav') {
             $eintrag['spotify'] = ['fav' => 1];
+        } elseif ($typ === 'werte') {
+            // nur belegte Reihen, Index in "r" = Index im Paket werte/<id> (kacheln-5 3)
+            $reihen = [];
+            foreach ($this->werteBelegt($k) as $r) {
+                $reihen[] = ['n' => $r['name'], 's' => $r['symbol'], 'f' => $r['farbe']];
+            }
+            $eintrag['werte'] = ['r' => $reihen];
         }
         return $eintrag;
     }
@@ -961,7 +982,7 @@ class ESP32P4Display extends IPSModule
         return false;
     }
 
-    /** Trend, Energie, Diagramm und Kalender einer Kachel senden (nach config bzw. per Timer). */
+    /** Trend, Energie, Diagramm, Kalender, Spotify und Werte einer Kachel senden (nach config bzw. per Timer). */
     private function zusatzSenden(int $id, array $k, bool $erzwingen): void
     {
         $this->trendSenden($id, $k, $erzwingen);
@@ -979,6 +1000,9 @@ class ESP32P4Display extends IPSModule
             case 'spotify':
             case 'spotify_fav':
                 $this->spotifyKachelSenden($id, $k, $erzwingen);
+                break;
+            case 'werte':
+                $this->werteSenden($id, $k, $erzwingen);
                 break;
         }
     }
@@ -3348,6 +3372,77 @@ class ESP32P4Display extends IPSModule
         $this->veroeffentlichen('kalender/' . $id, (string) json_encode($paket, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
+    // ---- Werte-Kachel (docs/schnittstelle-kacheln-5.md) ----------------
+
+    /**
+     * optionen.werte.reihen einer Kachel, normalisiert (tolerant; beim Speichern schon geprueft):
+     * hoechstens MAX_REIHEN Eintraege ['variable', 'name', 'symbol', 'farbe'].
+     */
+    private function werteReihen(array $k): array
+    {
+        $o = $this->optionen($k);
+        $w = is_array($o['werte'] ?? null) ? $o['werte'] : [];
+        $reihen = [];
+        foreach (is_array($w['reihen'] ?? null) ? array_values($w['reihen']) : [] as $r) {
+            if (count($reihen) >= self::MAX_REIHEN) {
+                break;
+            }
+            if (!is_array($r)) {
+                $r = [];
+            }
+            $farbe = isset($r['farbe']) && is_numeric($r['farbe']) ? (int) $r['farbe'] : -1;
+            $reihen[] = [
+                'variable' => isset($r['variable']) && is_numeric($r['variable']) ? max(0, (int) $r['variable']) : 0,
+                'name'     => is_string($r['name'] ?? null) ? $r['name'] : '',
+                'symbol'   => is_string($r['symbol'] ?? null) ? $r['symbol'] : '',
+                'farbe'    => $farbe < 0 ? -1 : ($farbe & 0xFFFFFF),
+            ];
+        }
+        return $reihen;
+    }
+
+    /**
+     * Belegte Reihen (Variable > 0 und vorhanden, kacheln-5 2) in Editor-Reihenfolge:
+     * ['vid', 'name' (leer -> Variablenname), 'symbol', 'farbe' (-1 = Standard)].
+     */
+    private function werteBelegt(array $k): array
+    {
+        $erg = [];
+        foreach ($this->werteReihen($k) as $r) {
+            $vid = (int) $r['variable'];
+            if ($vid <= 0 || !IPS_VariableExists($vid)) {
+                continue;
+            }
+            $name = trim((string) $r['name']);
+            if ($name === '') {
+                $name = IPS_GetName($vid);
+            }
+            $erg[] = [
+                'vid'    => $vid,
+                'name'   => mb_substr($name, 0, self::MAX_TEXT, 'UTF-8'),
+                'symbol' => mb_substr(trim((string) $r['symbol']), 0, self::MAX_SYMBOL, 'UTF-8'),
+                'farbe'  => (int) $r['farbe'],
+            ];
+        }
+        return $erg;
+    }
+
+    /** <topic>/werte/<id> {"w": [formatierter Text je belegter Reihe]} (retained, nur bei Aenderung, kacheln-5 4). */
+    private function werteSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $texte = [];
+        foreach ($this->werteBelegt($k) as $r) {
+            $texte[] = $this->formatiert($r['vid']);
+        }
+        $json = (string) json_encode(['w' => $texte], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $hash = md5($json);
+        if (!$erzwingen && $this->GetBuffer('Werte_' . $id) === $hash) {
+            return;
+        }
+        $this->SetBuffer('Werte_' . $id, $hash);
+        $this->veroeffentlichen('werte/' . $id, $json, true);
+    }
+
     // ------------------------------------------------------------------
     // Web-Editor (WebHook /hook/p4display_<InstanzID>)
     // ------------------------------------------------------------------
@@ -3987,6 +4082,11 @@ class ESP32P4Display extends IPSModule
             if ($skript > 0 && !IPS_ScriptExists($skript)) {
                 $warnungen[] = $nr . ': Das Skript #' . $skript . ' gibt es nicht (mehr).';
             }
+            if ($typ === 'werte') {
+                // Werte-Kachel: Variablen stehen in optionen.werte, kein Skript (kacheln-5 2)
+                $variable = 0;
+                $skript = 0;
+            }
 
             $optionen = [];
             $fehler = $this->optionenPruefen($k['optionen'] ?? [], $typ, $nr, $optionen, $warnungen);
@@ -4201,6 +4301,76 @@ class ESP32P4Display extends IPSModule
             }
             $aus['spotify'] = $sp;
         }
+
+        // werte (schnittstelle-kacheln-5.md 2): keine Zustaende/Trend; Reste anderer Typen verworfen
+        if ($typ === 'werte') {
+            unset($aus['zustaende'], $aus['trend']);
+            $w = [];
+            $fehler = $this->wertePruefen($o['werte'] ?? [], $nr, $w, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            $aus['werte'] = $w;
+        }
+        return '';
+    }
+
+    /** Prueft optionen.werte (docs/schnittstelle-kacheln-5.md 2); immer MAX_REIHEN Reihen in $aus. */
+    private function wertePruefen($w, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($w === null) {
+            $w = [];
+        }
+        if (!is_array($w) || ($w !== [] && $this->istListe($w))) {
+            return $nr . ': Die Werte-Angaben müssen ein Objekt sein.';
+        }
+        $reihen = $w['reihen'] ?? [];
+        if (!is_array($reihen) || !$this->istListe($reihen)) {
+            return $nr . ': Die Werte müssen eine Liste sein.';
+        }
+        if (count($reihen) > self::MAX_REIHEN) {
+            return $nr . ': Höchstens ' . self::MAX_REIHEN . ' Werte erlaubt.';
+        }
+        $liste = [];
+        $belegt = 0;
+        foreach ($reihen as $j => $r) {
+            $rn = $nr . ', Wert ' . ($j + 1);
+            if (!is_array($r) || ($r !== [] && $this->istListe($r))) {
+                return $rn . ': ungültige Angaben.';
+            }
+            $vid = $this->ganzzahl($r['variable'] ?? 0);
+            if ($vid === null || $vid < 0) {
+                return $rn . ': Die Variable muss eine Objekt-ID sein.';
+            }
+            $name = $r['name'] ?? '';
+            if (!is_string($name) || !mb_check_encoding($name, 'UTF-8') || mb_strlen($name, 'UTF-8') > self::MAX_TEXT) {
+                return $rn . ': Der Name muss ein Text (höchstens ' . self::MAX_TEXT . ' Zeichen) sein.';
+            }
+            $symbol = $r['symbol'] ?? '';
+            if (!is_string($symbol) || !mb_check_encoding($symbol, 'UTF-8') || strlen($symbol) > self::MAX_SYMBOL) {
+                return $rn . ': Das Symbol ist ungültig.';
+            }
+            $farbe = $this->ganzzahl($r['farbe'] ?? -1);
+            if ($farbe === null || $farbe < -1 || $farbe > 0xFFFFFF) {
+                return $rn . ': Die Farbe ist ungültig.';
+            }
+            if ($vid > 0) {
+                if (IPS_VariableExists($vid)) {
+                    $belegt++;
+                } else {
+                    $warnungen[] = $rn . ': Die Variable #' . $vid . ' gibt es nicht (mehr).';
+                }
+            }
+            $liste[] = ['variable' => $vid, 'name' => $name, 'symbol' => $symbol, 'farbe' => $farbe];
+        }
+        while (count($liste) < self::MAX_REIHEN) {
+            $liste[] = ['variable' => 0, 'name' => '', 'symbol' => '', 'farbe' => -1];
+        }
+        if ($belegt === 0) {
+            $warnungen[] = $nr . ': keine Variable zugeordnet';
+        }
+        $aus = ['reihen' => $liste];
         return '';
     }
 
