@@ -1171,6 +1171,15 @@ static lv_obj_t *kopf_info(lv_obj_t *eltern)
     return z;
 }
 
+/* Waehrend des Wischens zwischen Seiten Animationen anhalten (fluessigeres Wischen) */
+static void seiten_wischen(lv_event_t *ev)
+{
+    if (lv_event_get_target(ev) != lv_event_get_current_target(ev)) {
+        return;   /* Scroll-Ereignis einer Unterseite */
+    }
+    ui_energie_pause(lv_event_get_code(ev) == LV_EVENT_SCROLL_BEGIN);
+}
+
 static void sperre_erstellen(void)
 {
     s_sperre = lv_obj_create(lv_layer_top());
@@ -1367,6 +1376,8 @@ void ui_konfig_uebernehmen(const char *json)
     lv_obj_set_size(tv, lv_pct(100), lv_pct(100));
     lv_obj_set_style_bg_color(tv, lv_color_hex(FARBE_HINTERGRUND), 0);
     lv_obj_set_scrollbar_mode(tv, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(tv, seiten_wischen, LV_EVENT_SCROLL_BEGIN, NULL);
+    lv_obj_add_event_cb(tv, seiten_wischen, LV_EVENT_SCROLL_END, NULL);
 
     const cJSON *seiten = cJSON_GetObjectItem(root, "seiten");
     const cJSON *kacheln = cJSON_GetObjectItem(root, "kacheln");

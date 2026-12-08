@@ -24,6 +24,9 @@ void ui_energie_paket(void *h, const cJSON *paket);
 /* Kachel wird zerstört (Seitenwechsel/Neuaufbau). */
 void ui_energie_freigeben(void *h);
 
+/* Punkte anhalten (true), z. B. waehrend zwischen Seiten gewischt wird */
+void ui_energie_pause(bool pause);
+
 #ifdef __cplusplus
 }
 #endif

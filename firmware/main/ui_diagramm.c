@@ -6,7 +6,7 @@
  *  - Typ "linie": Liniendiagramm mit bis zu 4 Linien; null-Werte = Luecke,
  *    laufendes Intervall als heller Streifen mit Punkt markiert.
  *
- * Alles wird per Eigenzeichnung (LV_EVENT_DRAW_MAIN) in einem Wurzel-Objekt gezeichnet:
+ * Alles wird einmal je Paket/Groessenaenderung in ein Bild (lv_canvas, RGB565) gezeichnet:
  * Titel (Kachel-Text) und Legende oben, y-Achse links (Texte aus y.txt), Zeitachse unten
  * (4-6 Marken aus t0/dt, "HH" bzw. "TT." bei Tagesraster). Die Aufteilung richtet sich
  * nach der Kachelgroesse (LV_EVENT_SIZE_CHANGED); flache Kacheln (2 x 1) bekommen
@@ -92,6 +92,10 @@ typedef struct diagramm_s {
     int       marken_n;
     marke_t   marke[MARKEN_MAX];
     int32_t   linie_b;
+
+    /* fertig gezeichnetes Bild (RGB565): beim Wischen wird nur noch das Bild
+       verschoben, statt alles in jedem 50-Zeilen-Streifen neu zu zeichnen */
+    lv_draw_buf_t *bild;
 } diagramm_t;
 
 /* ------------------------------------------------------------------ Hilfen */
@@ -281,6 +285,8 @@ static void marken_berechnen(diagramm_t *d)
     }
 }
 
+static void rendern(diagramm_t *d);
+
 static void aufteilen(diagramm_t *d)
 {
     if (!d->wurzel) {
@@ -414,7 +420,7 @@ static void aufteilen(diagramm_t *d)
     d->pb = LV_MAX(8, W - d->px - (d->linie ? LV_MAX(4, z / 3) : 0));
 
     marken_berechnen(d);
-    lv_obj_invalidate(d->wurzel);
+    rendern(d);
 }
 
 /* ------------------------------------------------------------------ Zeichnen */
@@ -585,17 +591,9 @@ static void linien_zeichnen(lv_layer_t *layer, const diagramm_t *d, int32_t ox, 
     }
 }
 
-static void zeichnen(lv_event_t *ev)
+static void zeichnen(diagramm_t *d, lv_layer_t *layer, int32_t W)
 {
-    diagramm_t *d = lv_event_get_user_data(ev);
-    if (!d->wurzel || !d->font || d->pb <= 0) {
-        return;
-    }
-    lv_layer_t *layer = lv_event_get_layer(ev);
-    lv_area_t k;
-    lv_obj_get_coords(d->wurzel, &k);
-    int32_t ox = k.x1, oy = k.y1;
-    int32_t W = lv_area_get_width(&k);
+    int32_t ox = 0, oy = 0;
 
     /* Titel */
     text_zeichnen(layer, d, d->titel_kurz, ox, oy, d->titel_b + 4, LV_TEXT_ALIGN_LEFT, LV_OPA_COVER);
@@ -652,6 +650,39 @@ static void zeichnen(lv_event_t *ev)
             text_zeichnen(layer, d, m->t, x, y, b + 4, LV_TEXT_ALIGN_LEFT, LV_OPA_60);
         }
     }
+}
+
+/* Alles einmal in das Bild der Wurzel (lv_canvas) zeichnen */
+static void rendern(diagramm_t *d)
+{
+    if (!d->wurzel) {
+        return;
+    }
+    lv_obj_update_layout(d->wurzel);
+    int32_t W = lv_obj_get_width(d->wurzel), H = lv_obj_get_height(d->wurzel);
+    if (W <= 0 || H <= 0 || !d->font || d->pb <= 0) {
+        return;
+    }
+    if (!d->bild || d->bild->header.w != W || d->bild->header.h != H) {
+        lv_draw_buf_t *neu = lv_draw_buf_create(W, H, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+        if (!neu) {
+            ESP_LOGE(TAG, "kein Speicher fuer Bild %ldx%ld", (long)W, (long)H);
+            return;
+        }
+        lv_canvas_set_draw_buf(d->wurzel, neu);
+        if (d->bild) {
+            lv_draw_buf_destroy(d->bild);
+        }
+        d->bild = neu;
+    }
+    /* Hintergrund = Kachelfarbe (Wurzel liegt in der Innenflaeche, Ecken bleiben frei) */
+    lv_obj_t *kachel = lv_obj_get_parent(d->wurzel);
+    lv_canvas_fill_bg(d->wurzel, lv_obj_get_style_bg_color(kachel, LV_PART_MAIN), LV_OPA_COVER);
+    lv_layer_t layer;
+    lv_canvas_init_layer(d->wurzel, &layer);
+    zeichnen(d, &layer, W);
+    lv_canvas_finish_layer(d->wurzel, &layer);
+    lv_obj_invalidate(d->wurzel);
 }
 
 /* ------------------------------------------------------------------ Paket */
@@ -784,6 +815,10 @@ static void wurzel_geloescht(lv_event_t *ev)
 {
     diagramm_t *d = lv_event_get_user_data(ev);
     d->wurzel = NULL;
+    if (d->bild) {
+        lv_draw_buf_destroy(d->bild);
+        d->bild = NULL;
+    }
 }
 
 void *ui_diagramm_erzeugen(lv_obj_t *kachel, const cJSON *kachel_cfg)
@@ -822,8 +857,7 @@ void *ui_diagramm_erzeugen(lv_obj_t *kachel, const cJSON *kachel_cfg)
     }
 
     /* Wurzel: fuellt die Innenflaeche der Kachel, ausserhalb des Kachel-Layouts */
-    lv_obj_t *w = lv_obj_create(kachel);
-    lv_obj_remove_style_all(w);
+    lv_obj_t *w = lv_canvas_create(kachel);
     lv_obj_add_flag(w, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_remove_flag(w, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
@@ -831,7 +865,6 @@ void *ui_diagramm_erzeugen(lv_obj_t *kachel, const cJSON *kachel_cfg)
     lv_obj_set_size(w, lv_pct(100), lv_pct(100));
     d->wurzel = w;
 
-    lv_obj_add_event_cb(w, zeichnen, LV_EVENT_DRAW_MAIN, d);
     lv_obj_add_event_cb(w, wurzel_groesse, LV_EVENT_SIZE_CHANGED, d);
     lv_obj_add_event_cb(w, wurzel_geloescht, LV_EVENT_DELETE, d);
 
@@ -848,7 +881,10 @@ void ui_diagramm_freigeben(void *h)
         return;
     }
     if (d->wurzel) {
-        lv_obj_delete(d->wurzel);   /* loest wurzel_geloescht aus */
+        lv_obj_delete(d->wurzel);   /* loest wurzel_geloescht aus (gibt das Bild frei) */
+    }
+    if (d->bild) {
+        lv_draw_buf_destroy(d->bild);
     }
     heap_caps_free(d->w);
     heap_caps_free(d);

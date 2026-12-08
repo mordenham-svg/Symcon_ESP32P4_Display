@@ -303,11 +303,21 @@ static void linie_invalidieren(energie_t *e, const fluss_t *f)
     lv_obj_invalidate_area(e->wurzel, &a);
 }
 
+static bool s_pause;   /* beim Wischen zwischen Seiten keine Punkte bewegen */
+
+void ui_energie_pause(bool pause)
+{
+    s_pause = pause;
+}
+
 static void timer_cb(lv_timer_t *t)
 {
     uint32_t jetzt = lv_tick_get();
     uint32_t dt = lv_tick_diff(jetzt, s_letzter_tick);
     s_letzter_tick = jetzt;
+    if (s_pause) {
+        return;
+    }
     if (dt > 100) {
         dt = 100;   /* nach Pause nicht springen */
     }
