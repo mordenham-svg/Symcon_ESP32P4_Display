@@ -4,7 +4,8 @@
  *  - mehrere Seiten (Wischen), jede mit eigenem Raster 2x2 .. 8x8
  *  - Kacheltypen: schalter, anzeige, taster, dimmer, frei, kalender,
  *    energie (ui_energie.c), balken/linie (ui_diagramm.c), kamera (ui_kamera.c),
- *    spotify (ui_spotify.c), spotify_fav (wie taster);
+ *    spotify (ui_spotify.c), spotify_fav (wie taster), werte (bis 4 Werte,
+ *    docs/schnittstelle-kacheln-5.md);
  *    unbekannte Typen wie anzeige
  *  - Kacheln koennen mehrere Zellen ueberspannen (b, h)
  *  - optional: Zeile 2 (z2), Inline-Trend (trend), Farbe/Symbol aus Zustandsregeln
@@ -55,7 +56,12 @@ typedef enum {
     KT_KAMERA,      /* "kamera", Inhalt in ui_kamera.c */
     KT_SPOTIFY,     /* "spotify", Inhalt in ui_spotify.c */
     KT_SPOTIFY_FAV, /* "spotify_fav": wie taster (aktion "1"), "an" = Favorit spielt */
+    KT_WERTE,       /* "werte": bis 4 Werte mit Namen aus <topic>/werte/<id> */
 } kachel_typ_t;
+
+/* Werte-Kachel: hoechstens 4 Reihen, Text je Wert wie von Symcon formatiert */
+#define WERTE_MAX 4
+#define WERTE_TXT 64
 
 /* Typen, deren Inhalt ein eigenes Modul nach dem Layout erzeugt */
 #define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA || (t) == KT_SPOTIFY)
@@ -78,6 +84,8 @@ typedef struct {
     trend_t  *trend;        /* malloc, beim Neuaufbau freigeben */
     lv_obj_t *kal_box;      /* Kalender: Liste der Termine */
     void     *griff;        /* aus ui_energie/_diagramm/_kamera_erzeugen() */
+    lv_obj_t *werte_lbl[WERTE_MAX]; /* Werte: Label je belegter Reihe */
+    uint8_t   werte_n;      /* Werte: Anzahl belegter Reihen (0..4) */
     const cJSON *cfg;       /* nur waehrend des Aufbaus gueltig */
     kachel_typ_t typ;
     bool tap;               /* frei: Tippen sendet aktion */
@@ -102,6 +110,13 @@ typedef struct {
 static kachel_t *s_k;          /* MAX_ID Eintraege, Index = Kachel-ID */
 static wert_t   *s_wert;       /* letzter Wert je ID (kommt evtl. vor der Konfiguration) */
 static int32_t  *s_dsc[MAX_SEITEN * 2];
+/* letztes Paket je Werte-Kachel (kommt evtl. vor der Konfiguration und
+ * ueberlebt den Neuaufbau); erst beim ersten Paket angelegt */
+typedef struct {
+    char w[WERTE_MAX][WERTE_TXT];
+    uint8_t n;          /* Anzahl empfangener Werte */
+} werte_txt_t;
+static werte_txt_t *s_werte_txt[MAX_ID];
 /* Kopfzeile rechts: Temperatur, Text, Datum, Uhrzeit, WLAN (eine je Seite + Wartebildschirm) */
 typedef struct {
     lv_obj_t *temp, *text, *datum, *zeit, *wlan;
@@ -793,6 +808,209 @@ static void kalender_zeichnen(kachel_t *k, const cJSON *paket)
     }
 }
 
+/* ------------------------------------------------------------------ Werte */
+
+/*
+ * Werte-Kachel (docs/schnittstelle-kacheln-5.md 5): Ueberschrift klein oben,
+ * darunter bis 4 Reihen "Name + Wert". Aufbau einmal nach dem Layout (Groesse
+ * bekannt), danach aendern Pakete nur noch Label-Texte: keine Timer, keine
+ * Eigenzeichnung, beim Wischen kostet die Kachel nichts.
+ */
+
+/* Beispielbreite fuer die Schriftwahl (Werte kommen erst spaeter) */
+#define WERTE_MUSTER "21,5 °C"
+#define WERTE_LUECKE 12     /* Abstand zwischen den Spalten bzw. Name und Wert */
+
+static const int32_t WERTE_GRID_SP[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+static const int32_t WERTE_GRID_ZE[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
+
+static const lv_font_t *werte_name_schrift(int wert_px)
+{
+    return schrift_text(stufe_bis(wert_px * 55 / 100));
+}
+
+static void werte_anzeigen(int id)
+{
+    kachel_t *k = &s_k[id];
+    const werte_txt_t *c = s_werte_txt[id];
+    for (int i = 0; i < k->werte_n; i++) {
+        if (!k->werte_lbl[i]) {
+            continue;
+        }
+        const char *t = c && i < c->n && c->w[i][0] ? c->w[i] : "–";
+        if (strcmp(lv_label_get_text(k->werte_lbl[i]), t) != 0) {
+            lv_label_set_text(k->werte_lbl[i], t);
+        }
+    }
+}
+
+/* Farbe aus config: Zahl 0xRRGGBB oder "#rrggbb", -1 = Standard */
+static int32_t werte_farbe(const cJSON *r)
+{
+    const cJSON *f = cJSON_GetObjectItem(r, "f");
+    if (cJSON_IsNumber(f) && f->valuedouble >= 0) {
+        return (int32_t)((uint32_t)f->valuedouble & 0xffffff);
+    }
+    if (cJSON_IsString(f) && f->valuestring[0] == '#') {
+        return (int32_t)(strtoul(f->valuestring + 1, NULL, 16) & 0xffffff);
+    }
+    return -1;
+}
+
+/* eine Reihe: Name (mit Symbol) darueber bzw. links, Wert darunter bzw. rechts */
+static void werte_reihe(kachel_t *k, int i, lv_obj_t *eltern, const cJSON *r,
+                        const lv_font_t *fn, const lv_font_t *fw, int fn_px, bool neben, int32_t breite)
+{
+    lv_obj_t *reihe = behaelter(eltern);
+    lv_obj_set_width(reihe, lv_pct(100));
+    lv_obj_set_height(reihe, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(reihe, neben ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(reihe, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_column(reihe, WERTE_LUECKE, 0);
+
+    /* Name mit Symbol davor, 70 % Deckkraft */
+    lv_obj_t *kopf = behaelter(reihe);
+    lv_obj_set_height(kopf, lv_font_get_line_height(fn));
+    if (neben) {
+        lv_obj_set_flex_grow(kopf, 1);
+    } else {
+        lv_obj_set_width(kopf, lv_pct(100));
+    }
+    lv_obj_set_flex_flow(kopf, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(kopf, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(kopf, fn_px / 3, 0);
+    lv_obj_set_style_text_opa(kopf, LV_OPA_70, 0);
+    char sym[5];
+    if (schrift_symbol_utf8(text(r, "s"), sym)) {
+        lv_obj_t *s = lv_label_create(kopf);
+        lv_obj_set_style_text_font(s, schrift_symbol(fn_px), 0);
+        lv_label_set_text(s, sym);
+    }
+    char name[96];
+    text_anpassen(name, sizeof(name), text(r, "n"));
+    lv_obj_t *nl = label_einzeilig(kopf, fn, name, 1);
+    lv_obj_set_flex_grow(nl, 1);
+
+    /* Wert gross; zu lang -> "..." */
+    lv_obj_t *w = label_einzeilig(reihe, fw, "–", 1);
+    if (neben) {
+        /* rechtsbuendig, hoechstens 65 % der Reihe, der Name bekommt den Rest */
+        lv_obj_set_width(w, LV_SIZE_CONTENT);
+        lv_obj_set_style_max_width(w, breite * 65 / 100, 0);
+        lv_obj_set_style_text_align(w, LV_TEXT_ALIGN_RIGHT, 0);
+    } else {
+        lv_obj_set_width(w, lv_pct(100));
+    }
+    int32_t f = werte_farbe(r);
+    if (f >= 0) {
+        lv_obj_set_style_text_color(w, lv_color_hex((uint32_t)f), 0);
+    }
+    k->werte_lbl[i] = w;
+}
+
+/*
+ * Nach dem Layout (Inhaltsgroesse bekannt): Anordnung und Schriftstufen waehlen,
+ * so dass alles ohne Rollen passt.
+ *  - Kachel breiter als hoch (Felder b > h) und n >= 3: 2 Spalten x 2 Zeilen,
+ *    sonst untereinander
+ *  - je Reihe Name ueber dem Wert ("unter") oder Name links, Wert rechts ("neben");
+ *    1x1 immer "neben"
+ *  - Wertschrift: groesste Stufe <= text_max, bei der Zeilenhoehe und ein
+ *    typischer Wert (WERTE_MUSTER) in die Zelle passen
+ */
+static void werte_aufbauen(kachel_t *k, int id)
+{
+    lv_obj_t *o = k->obj;
+    const cJSON *reihen = cJSON_GetObjectItem(cJSON_GetObjectItem(k->cfg, "werte"), "r");
+    int n = cJSON_IsArray(reihen) ? cJSON_GetArraySize(reihen) : 0;
+    n = n > WERTE_MAX ? WERTE_MAX : n;
+    k->werte_n = (uint8_t)n;
+
+    int32_t b = lv_obj_get_content_width(o);
+    int32_t h = lv_obj_get_content_height(o);
+    int32_t abstand = lv_obj_get_style_pad_row(o, 0);
+
+    /* Ueberschrift wie beim Kalender */
+    const lv_font_t *fu = schrift_text(stufe_bis(k->text_max * 60 / 100));
+    if (k->text[0]) {
+        char t[96];
+        text_anpassen(t, sizeof(t), k->text);
+        lv_obj_t *l = label_einzeilig(o, fu, t, 1);
+        lv_obj_set_width(l, lv_pct(100));
+        lv_obj_set_style_text_opa(l, LV_OPA_80, 0);
+        h -= lv_font_get_line_height(fu) + abstand;
+    }
+    if (n == 0) {
+        lv_obj_t *l = label_einzeilig(o, fu, "Keine Werte", 1);
+        lv_obj_set_width(l, lv_pct(100));
+        lv_obj_set_style_text_opa(l, LV_OPA_70, 0);
+        return;
+    }
+
+    bool kompakt = k->b == 1 && k->h == 1;
+    /* "breiter als hoch" nach Kachelfeldern (b > h aus config), wie die Editor-Vorschau */
+    int spalten = (k->b > k->h && n >= 3) ? 2 : 1;
+    int zeilen = spalten == 2 ? 2 : n;
+    int32_t zb = (b - (spalten - 1) * WERTE_LUECKE) / spalten;
+    int32_t zh = (h - (zeilen - 1) * 4) / zeilen;
+
+    int stufen = sizeof(TEXT_STUFEN) / sizeof(TEXT_STUFEN[0]);
+    int wahl = TEXT_STUFEN[stufen - 1];
+    bool neben = kompakt;
+    for (int i = 0; i < stufen; i++) {
+        int px = TEXT_STUFEN[i];
+        if (px > k->text_max) {
+            continue;
+        }
+        const lv_font_t *fw = schrift_text(px);
+        const lv_font_t *fn = werte_name_schrift(px);
+        int32_t lw = lv_font_get_line_height(fw), ln = lv_font_get_line_height(fn);
+        lv_point_t g;
+        lv_text_get_size(&g, WERTE_MUSTER, fw, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        bool unter_ok = !kompakt && ln + lw <= zh && g.x <= zb;
+        bool neben_ok = (lw > ln ? lw : ln) <= zh && g.x <= zb * 60 / 100;
+        if (unter_ok || neben_ok) {
+            wahl = px;
+            /* passt beides: sehr breite Zellen nebeneinander, sonst untereinander */
+            neben = unter_ok && neben_ok ? zb >= 3 * zh : neben_ok;
+            break;
+        }
+    }
+    const lv_font_t *fw = schrift_text(wahl);
+    int fn_px = stufe_bis(wahl * 55 / 100);
+    const lv_font_t *fn = schrift_text(fn_px);
+
+    lv_obj_t *feld = behaelter(o);
+    lv_obj_set_width(feld, lv_pct(100));
+    lv_obj_set_flex_grow(feld, 1);
+    if (spalten == 2) {
+        lv_obj_set_grid_dsc_array(feld, WERTE_GRID_SP, WERTE_GRID_ZE);
+        lv_obj_set_style_pad_column(feld, WERTE_LUECKE, 0);
+        lv_obj_set_style_pad_row(feld, 4, 0);
+    } else {
+        lv_obj_set_flex_flow(feld, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(feld, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    }
+    int i = 0;
+    const cJSON *r;
+    cJSON_ArrayForEach(r, reihen) {
+        if (i >= n) {
+            break;
+        }
+        lv_obj_t *eltern = feld;
+        if (spalten == 2) {
+            /* Zelle: Reihe senkrecht mittig */
+            eltern = behaelter(feld);
+            lv_obj_set_grid_cell(eltern, LV_GRID_ALIGN_STRETCH, i % 2, 1, LV_GRID_ALIGN_STRETCH, i / 2, 1);
+            lv_obj_set_flex_flow(eltern, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_flex_align(eltern, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        }
+        werte_reihe(k, i, eltern, r, fn, fw, fn_px, neben, zb);
+        i++;
+    }
+    werte_anzeigen(id);
+}
+
 /* ------------------------------------------------------------------ Aufbau Kachel */
 
 static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
@@ -819,12 +1037,13 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
            : strcmp(typ, "kamera") == 0   ? KT_KAMERA
            : strcmp(typ, "spotify") == 0  ? KT_SPOTIFY
            : strcmp(typ, "spotify_fav") == 0 ? KT_SPOTIFY_FAV
+           : strcmp(typ, "werte") == 0    ? KT_WERTE
            : KT_ANZEIGE;   /* "anzeige" und unbekannte Typen: nur anzeigen */
     k->tap      = cJSON_IsTrue(cJSON_GetObjectItem(kj, "tap"));
     if (k->typ == KT_ENERGIE) {
         k->tap = cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "energie"), "umschalten"));
-    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA || k->typ == KT_SPOTIFY) {
-        k->tap = false;   /* Diagramm: kein Tippen; Kamera/Spotify: Vollbild im eigenen Modul */
+    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA || k->typ == KT_SPOTIFY || k->typ == KT_WERTE) {
+        k->tap = false;   /* Diagramm/Werte: kein Tippen; Kamera/Spotify: Vollbild im eigenen Modul */
     }
     k->cfg      = kj;
     int b = zahl(kj, "b", 1), h = zahl(kj, "h", 1);
@@ -872,6 +1091,15 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     }
     if (k->typ == KT_KALENDER) {
         kalender_erstellen(k, f);
+        kachel_darstellen(id);
+        return;
+    }
+    if (k->typ == KT_WERTE) {
+        /* Inhalt in werte_aufbauen(), sobald die Groesse bekannt ist */
+        lv_obj_set_style_pad_hor(o, 16, 0);
+        lv_obj_set_style_pad_ver(o, 12, 0);
+        lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
         kachel_darstellen(id);
         return;
     }
@@ -1484,11 +1712,11 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_center(l);
     }
 
-    /* Energie-, Diagramm- und Kamera-Kacheln: erst jetzt (einmal Layout
+    /* Energie-, Diagramm-, Kamera-, Spotify- und Werte-Kacheln: erst jetzt (einmal Layout
      * berechnen), damit die Container beim Erzeugen ihre endgueltige Groesse haben */
     bool modul_da = false;
     for (int i = 0; i < MAX_ID; i++) {
-        modul_da |= s_k[i].obj && INHALT_MODUL(s_k[i].typ);
+        modul_da |= s_k[i].obj && (INHALT_MODUL(s_k[i].typ) || s_k[i].typ == KT_WERTE);
     }
     if (modul_da) {
         lv_obj_update_layout(scr);
@@ -1501,6 +1729,7 @@ void ui_konfig_uebernehmen(const char *json)
             case KT_DIAGRAMM: k->griff = ui_diagramm_erzeugen(k->obj, k->cfg);          break;
             case KT_KAMERA:   k->griff = ui_kamera_erzeugen(k->obj, k->cfg);            break;
             case KT_SPOTIFY:  k->griff = ui_spotify_erzeugen(k->obj, k->cfg);           break;
+            case KT_WERTE:    werte_aufbauen(k, i);                                     break;
             default:          break;
             }
         }
@@ -1588,6 +1817,35 @@ void ui_kalender_setzen(int id, const cJSON *paket)
         return;
     }
     kalender_zeichnen(&s_k[id], paket);
+}
+
+void ui_werte_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID) {
+        return;
+    }
+    /* merken, auch ohne (passende) Kachel: das Paket kommt evtl. vor der
+     * Konfiguration und wird nach einem Neuaufbau nicht erneut gesendet */
+    if (!s_werte_txt[id]) {
+        s_werte_txt[id] = heap_caps_calloc(1, sizeof(werte_txt_t), MALLOC_CAP_SPIRAM);
+        if (!s_werte_txt[id]) {
+            return;
+        }
+    }
+    werte_txt_t *c = s_werte_txt[id];
+    int n = 0;
+    const cJSON *w;
+    cJSON_ArrayForEach(w, cJSON_GetObjectItem(paket, "w")) {
+        if (n >= WERTE_MAX) {
+            break;
+        }
+        strlcpy(c->w[n], cJSON_IsString(w) ? w->valuestring : "", WERTE_TXT);
+        n++;
+    }
+    c->n = (uint8_t)n;
+    if (s_k && s_k[id].obj && s_k[id].typ == KT_WERTE) {
+        werte_anzeigen(id);
+    }
 }
 
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend)

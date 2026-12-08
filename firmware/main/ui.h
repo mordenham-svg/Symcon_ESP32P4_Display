@@ -30,6 +30,9 @@ void ui_diagramm_setzen(int id, const cJSON *paket);
  * Geraete-/Favoritenliste aus <topic>/spotify/<id>/liste */
 void ui_spotify_setzen(int id, const cJSON *paket);
 void ui_spotify_liste_setzen(int id, const cJSON *liste);
+/* Werte-Kachel: Paket {"w": [...]} aus <topic>/werte/<id> (docs/schnittstelle-kacheln-5.md 4);
+ * wird auch ohne passende Kachel gemerkt (Neuaufbau, Paket vor config) */
+void ui_werte_setzen(int id, const cJSON *paket);
 
 /* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung), Uhrzeit und Datum, 2x pro Sekunde */
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);
