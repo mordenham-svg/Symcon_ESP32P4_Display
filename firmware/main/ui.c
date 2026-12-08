@@ -3,10 +3,12 @@
  *
  *  - mehrere Seiten (Wischen), jede mit eigenem Raster 2x2 .. 8x8
  *  - Kacheltypen: schalter, anzeige, taster, dimmer, frei, kalender,
- *    energie/balken (Inhalt in ui_energie.c); unbekannte Typen wie anzeige
+ *    energie (ui_energie.c), balken/linie (ui_diagramm.c), kamera (ui_kamera.c);
+ *    unbekannte Typen wie anzeige
  *  - Kacheln koennen mehrere Zellen ueberspannen (b, h)
  *  - optional: Zeile 2 (z2), Inline-Trend (trend), Farbe/Symbol aus Zustandsregeln
  *    (Felder f/s im Wert-Paket), siehe docs/schnittstelle-kacheln-2.md
+ *  - Kopfzeile nach config "kopf" (docs/schnittstelle-kacheln-3.md 4.2)
  */
 #include <string.h>
 #include <stdio.h>
@@ -14,6 +16,8 @@
 #include <ctype.h>
 #include "ui.h"
 #include "ui_energie.h"
+#include "ui_diagramm.h"
+#include "ui_kamera.h"
 #include "board.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
@@ -44,8 +48,13 @@ typedef enum {
     KT_SCHALTER, KT_ANZEIGE, KT_TASTER, KT_DIMMER,
     KT_FREI,        /* wie anzeige, Tippen -> aktion nur mit "tap" */
     KT_KALENDER,    /* Termine aus <topic>/kalender/<id> */
-    KT_ENERGIE,     /* "energie" und "balken", Inhalt in ui_energie.c */
+    KT_ENERGIE,     /* "energie", Inhalt in ui_energie.c */
+    KT_DIAGRAMM,    /* "balken" und "linie", Inhalt in ui_diagramm.c */
+    KT_KAMERA,      /* "kamera", Inhalt in ui_kamera.c */
 } kachel_typ_t;
+
+/* Typen, deren Inhalt ein eigenes Modul nach dem Layout erzeugt */
+#define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA)
 
 /* Inline-Trend: 48 Werte 0..1000 aus <topic>/trend/<id> */
 #define TREND_N 48
@@ -64,7 +73,7 @@ typedef struct {
     lv_obj_t *trend_linie;  /* NULL = kein Trend */
     trend_t  *trend;        /* malloc, beim Neuaufbau freigeben */
     lv_obj_t *kal_box;      /* Kalender: Liste der Termine */
-    void     *energie;      /* Griff aus ui_energie_erzeugen() */
+    void     *griff;        /* aus ui_energie/_diagramm/_kamera_erzeugen() */
     const cJSON *cfg;       /* nur waehrend des Aufbaus gueltig */
     kachel_typ_t typ;
     bool tap;               /* frei: Tippen sendet aktion */
@@ -89,14 +98,29 @@ typedef struct {
 static kachel_t *s_k;          /* MAX_ID Eintraege, Index = Kachel-ID */
 static wert_t   *s_wert;       /* letzter Wert je ID (kommt evtl. vor der Konfiguration) */
 static int32_t  *s_dsc[MAX_SEITEN * 2];
-/* Kopfzeile rechts: Temperatur, Uhrzeit, WLAN (eine je Seite + Wartebildschirm) */
+/* Kopfzeile rechts: Temperatur, Text, Datum, Uhrzeit, WLAN (eine je Seite + Wartebildschirm) */
 typedef struct {
-    lv_obj_t *temp, *zeit, *wlan;
+    lv_obj_t *temp, *text, *datum, *zeit, *wlan;
 } kopf_t;
+/* Schalter aus config "kopf" (4.2); ohne "kopf": Titel, Temperatur, Uhr, WLAN */
+typedef struct {
+    bool zeigen, titel, temp, uhr, sek, datum, wtag, wlan, text;
+} kopf_cfg_t;
+static const kopf_cfg_t KOPF_STANDARD = {
+    .zeigen = true, .titel = true, .temp = true, .uhr = true, .wlan = true,
+};
+static kopf_cfg_t s_kopf_cfg = {
+    .zeigen = true, .titel = true, .temp = true, .uhr = true, .wlan = true,
+};
 static kopf_t    s_kopf[MAX_SEITEN + 1];
 static int       s_kopf_anzahl;
 static char      s_temp[48];          /* vom Symcon-Modul, "" = keine */
-static char      s_zeit[8];           /* "HH:MM", "" = noch unbekannt */
+static char      s_kopf_text[96];     /* freier Text aus <topic>/kopf, "" = keiner */
+static char      s_zeit[12];          /* "HH:MM" bzw. "HH:MM:SS", "" = noch unbekannt */
+static char      s_datum[24];      /* "Mo 08.12." je nach Schaltern, "" = keins */
+static lv_timer_t *s_sek_timer;       /* nur bei Uhr mit Sekunden */
+static lv_indev_t *s_halten_indev;    /* ohne Kopfzeile: 3 s Halten oben */
+static lv_timer_t *s_halten_timer;
 static int       s_netz = -1;         /* 0 kein WLAN, 1 Symcon fehlt, 2 alles verbunden */
 static lv_obj_t *s_warte_status;
 static lv_obj_t *s_haupt;      /* Bildschirm mit den Seiten */
@@ -176,9 +200,10 @@ static schriften_t schriften_fuer_flaeche(int spalten, int zeilen)
     if (scr_b <= scr_h) {
         return f;
     }
-    /* Seite: 20 px Rand oben/unten, Kopfzeile ca. 70 px, Abstaende im Raster */
+    /* Seite: 20 px Rand oben/unten, Kopfzeile ca. 70 px (falls gezeigt), Abstaende im Raster */
     int abstand = spalten > 5 || zeilen > 5 ? 8 : 16;
-    int32_t zelle_h = (scr_h - 40 - 70 - (zeilen - 1) * abstand) / zeilen;
+    int32_t kopf_h = s_kopf_cfg.zeigen ? 70 : 0;
+    int32_t zelle_h = (scr_h - 40 - kopf_h - (zeilen - 1) * abstand) / zeilen;
     static const int STUFEN_N[] = {2, 3, 4, 6, 8};
     int start = 0;
     while (start < 4 && STUFEN_N[start] < (spalten > zeilen ? spalten : zeilen)) {
@@ -783,11 +808,15 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
            : strcmp(typ, "dimmer") == 0   ? KT_DIMMER
            : strcmp(typ, "frei") == 0     ? KT_FREI
            : strcmp(typ, "kalender") == 0 ? KT_KALENDER
-           : (strcmp(typ, "energie") == 0 || strcmp(typ, "balken") == 0) ? KT_ENERGIE
+           : strcmp(typ, "energie") == 0  ? KT_ENERGIE
+           : (strcmp(typ, "balken") == 0 || strcmp(typ, "linie") == 0) ? KT_DIAGRAMM
+           : strcmp(typ, "kamera") == 0   ? KT_KAMERA
            : KT_ANZEIGE;   /* "anzeige" und unbekannte Typen: nur anzeigen */
     k->tap      = cJSON_IsTrue(cJSON_GetObjectItem(kj, "tap"));
     if (k->typ == KT_ENERGIE) {
         k->tap = cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "energie"), "umschalten"));
+    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA) {
+        k->tap = false;   /* Diagramm: kein Tippen; Kamera: Vollbild in ui_kamera.c */
     }
     k->cfg      = kj;
     int b = zahl(kj, "b", 1), h = zahl(kj, "h", 1);
@@ -818,9 +847,14 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
     k->text_max = f.text_max;
 
-    if (k->typ == KT_ENERGIE) {
-        /* Inhalt erzeugt ui_energie.c, sobald die Kachel ihre Groesse kennt
-         * (nach dem Aufbau aller Seiten, siehe ui_konfig_uebernehmen) */
+    if (INHALT_MODUL(k->typ)) {
+        /* Inhalt erzeugt ui_energie.c / ui_diagramm.c / ui_kamera.c, sobald die
+         * Kachel ihre Groesse kennt (nach dem Aufbau aller Seiten, siehe
+         * ui_konfig_uebernehmen) */
+        if (k->typ == KT_KAMERA) {
+            lv_obj_set_style_pad_all(o, 0, 0);   /* Bild bis zum Rand */
+            lv_obj_set_style_clip_corner(o, true, 0);
+        }
         if (k->tap) {
             lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
         }
@@ -916,27 +950,111 @@ static void einstellungen_event(lv_event_t *e)
 #define FARBE_WARNUNG 0xf2b33d
 #define FARBE_FEHLER  0xff6b6b
 
+/*
+ * Ohne Kopfzeile: 3 s Halten in den oberen 40 px oeffnet die Einrichtung.
+ * Ausgewertet ueber die Ereignisse des Eingabegeraets, damit die Kacheln der
+ * ersten Reihe (ab y = 20) normal bedienbar bleiben.
+ */
+#define HALTEN_RAND_PX 40
+#define HALTEN_MS      3000
+
+static void halten_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    s_halten_timer = NULL;   /* einmaliger Timer, loescht sich selbst */
+    lv_indev_t *in = s_halten_indev;
+    if (!in || lv_indev_get_state(in) != LV_INDEV_STATE_PRESSED || s_kopf_cfg.zeigen) {
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(in, &p);
+    if (p.y >= HALTEN_RAND_PX) {
+        return;
+    }
+    lv_indev_wait_release(in);
+    einrichtung_oeffnen(true);
+}
+
+static void halten_indev_event(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_RELEASED) {
+        return;
+    }
+    if (s_halten_timer) {
+        lv_timer_delete(s_halten_timer);
+        s_halten_timer = NULL;
+    }
+    if (code != LV_EVENT_PRESSED || s_kopf_cfg.zeigen || !s_konfiguriert || s_neustart
+        || lv_screen_active() != s_haupt || s_dialog
+        || (s_sperre && !lv_obj_has_flag(s_sperre, LV_OBJ_FLAG_HIDDEN))) {
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(s_halten_indev, &p);
+    if (p.y < HALTEN_RAND_PX) {
+        s_halten_timer = lv_timer_create(halten_timer_cb, HALTEN_MS, NULL);
+        lv_timer_set_repeat_count(s_halten_timer, 1);
+        lv_timer_set_auto_delete(s_halten_timer, true);
+    }
+}
+
+/* einmal am ersten Zeiger-Eingabegeraet anmelden */
+static void halten_anmelden(void)
+{
+    if (s_halten_indev) {
+        return;
+    }
+    lv_indev_t *in = NULL;
+    while ((in = lv_indev_get_next(in)) != NULL) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
+            break;
+        }
+    }
+    if (!in) {
+        ESP_LOGW(TAG, "kein Touch-Eingabegeraet: Halten oben nicht moeglich");
+        return;
+    }
+    s_halten_indev = in;
+    lv_indev_add_event_cb(in, halten_indev_event, LV_EVENT_ALL, NULL);
+}
+
+/* Label mit Text zeigen, ohne Schalter oder ohne Text verstecken */
+static void kopf_label_zeigen(lv_obj_t *l, bool an, const char *t)
+{
+    if (!l) {
+        return;
+    }
+    if (an && t[0]) {
+        if (strcmp(lv_label_get_text(l), t) != 0) {
+            lv_label_set_text(l, t);
+        }
+        sichtbar(l, true);
+    } else {
+        sichtbar(l, false);
+    }
+}
+
 static void kopf_temp_zeigen(const kopf_t *k)
 {
+    char t[64] = "";
     if (s_temp[0]) {
-        char t[64], sym[5] = "";
+        char sym[5] = "";
         schrift_symbol_utf8("temperature-half", sym);
         snprintf(t, sizeof(t), "%s %s", sym, s_temp);
-        lv_label_set_text(k->temp, t);
-        lv_obj_remove_flag(k->temp, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(k->temp, LV_OBJ_FLAG_HIDDEN);
     }
+    kopf_label_zeigen(k->temp, s_kopf_cfg.temp, t);
+}
+
+static void kopf_text_zeigen(const kopf_t *k)
+{
+    kopf_label_zeigen(k->text, s_kopf_cfg.text, s_kopf_text);
 }
 
 static void kopf_zeit_zeigen(const kopf_t *k)
 {
-    lv_label_set_text(k->zeit, s_zeit);
-    if (s_zeit[0]) {
-        lv_obj_remove_flag(k->zeit, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(k->zeit, LV_OBJ_FLAG_HIDDEN);
-    }
+    kopf_label_zeigen(k->zeit, s_kopf_cfg.uhr || s_kopf_cfg.sek, s_zeit);
+    kopf_label_zeigen(k->datum, s_kopf_cfg.datum || s_kopf_cfg.wtag, s_datum);
 }
 
 static void kopf_netz_zeigen(const kopf_t *k)
@@ -944,6 +1062,77 @@ static void kopf_netz_zeigen(const kopf_t *k)
     /* weiss = verbunden, orange = WLAN ok aber Symcon fehlt, rot = kein WLAN */
     uint32_t f = s_netz == 2 ? FARBE_TEXT_HELL : s_netz == 1 ? FARBE_WARNUNG : FARBE_FEHLER;
     lv_obj_set_style_text_color(k->wlan, lv_color_hex(f), 0);
+    sichtbar(k->wlan, s_kopf_cfg.wlan);
+}
+
+/* Uhrzeit/Datum nach den Schaltern; nur bei Aenderung neu zeichnen */
+static void kopf_uhr_aktualisieren(void)
+{
+    char z[sizeof(s_zeit)] = "", d[sizeof(s_datum)] = "";
+    if (zeit_gueltig()) {
+        time_t jetzt = time(NULL);
+        struct tm t;
+        localtime_r(&jetzt, &t);
+        strftime(z, sizeof(z), s_kopf_cfg.sek ? "%H:%M:%S" : "%H:%M", &t);
+        if (s_kopf_cfg.wtag && s_kopf_cfg.datum) {
+            snprintf(d, sizeof(d), "%s %02d.%02d.", WOCHENTAG[t.tm_wday % 7], t.tm_mday, t.tm_mon + 1);
+        } else if (s_kopf_cfg.wtag) {
+            strlcpy(d, WOCHENTAG[t.tm_wday % 7], sizeof(d));
+        } else if (s_kopf_cfg.datum) {
+            snprintf(d, sizeof(d), "%02d.%02d.", t.tm_mday, t.tm_mon + 1);
+        }
+    }
+    if (strcmp(z, s_zeit) != 0 || strcmp(d, s_datum) != 0) {
+        strlcpy(s_zeit, z, sizeof(s_zeit));
+        strlcpy(s_datum, d, sizeof(s_datum));
+        for (int i = 0; i < s_kopf_anzahl; i++) {
+            kopf_zeit_zeigen(&s_kopf[i]);
+        }
+    }
+}
+
+static void sek_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    kopf_uhr_aktualisieren();
+}
+
+static bool schalter(const cJSON *o, const char *name, bool standard)
+{
+    const cJSON *z = cJSON_GetObjectItem(o, name);
+    if (cJSON_IsBool(z)) {
+        return cJSON_IsTrue(z);
+    }
+    return cJSON_IsNumber(z) ? z->valuedouble != 0 : standard;
+}
+
+/* config "kopf" (4.2); fehlt es, gilt die bisherige Kopfzeile */
+static void kopf_cfg_lesen(const cJSON *root)
+{
+    const cJSON *kj = cJSON_GetObjectItem(root, "kopf");
+    kopf_cfg_t c = KOPF_STANDARD;
+    if (cJSON_IsObject(kj)) {
+        c.zeigen = schalter(kj, "zeigen", c.zeigen);
+        c.titel  = schalter(kj, "titel", c.titel);
+        c.temp   = schalter(kj, "temp", c.temp);
+        c.uhr    = schalter(kj, "uhr", c.uhr);
+        c.sek    = schalter(kj, "sek", c.sek);
+        c.datum  = schalter(kj, "datum", c.datum);
+        c.wtag   = schalter(kj, "wtag", c.wtag);
+        c.wlan   = schalter(kj, "wlan", c.wlan);
+        c.text   = schalter(kj, "text", c.text);
+    }
+    s_kopf_cfg = c;
+
+    /* Sekunden-Timer nur, wenn die Uhr mit Sekunden gezeigt wird */
+    bool sek = c.zeigen && c.sek;
+    if (sek && !s_sek_timer) {
+        s_sek_timer = lv_timer_create(sek_timer_cb, 250, NULL);
+    } else if (!sek && s_sek_timer) {
+        lv_timer_delete(s_sek_timer);
+        s_sek_timer = NULL;
+    }
+    kopf_uhr_aktualisieren();   /* Format evtl. geaendert */
 }
 
 /* rechter Teil der Kopfzeile */
@@ -962,16 +1151,21 @@ static lv_obj_t *kopf_info(lv_obj_t *eltern)
     }
     kopf_t *k = &s_kopf[s_kopf_anzahl++];
     const lv_font_t *f = schrift_text(28);
-    k->temp = lv_label_create(z);
-    k->zeit = lv_label_create(z);
-    k->wlan = lv_label_create(z);
-    lv_obj_set_style_text_font(k->temp, f, 0);
-    lv_obj_set_style_text_font(k->zeit, f, 0);
-    lv_obj_set_style_text_font(k->wlan, f, 0);
-    lv_obj_set_style_text_color(k->temp, lv_color_hex(FARBE_TEXT_HELL), 0);
-    lv_obj_set_style_text_color(k->zeit, lv_color_hex(FARBE_TEXT_HELL), 0);
+    /* Reihenfolge: Temperatur, Text, Datum, Uhrzeit, WLAN; versteckte zaehlen nicht */
+    lv_obj_t **labels[] = {&k->temp, &k->text, &k->datum, &k->zeit, &k->wlan};
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); i++) {
+        lv_obj_t *l = lv_label_create(z);
+        lv_label_set_text(l, "");
+        lv_obj_set_style_text_font(l, f, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(FARBE_TEXT_HELL), 0);
+        *labels[i] = l;
+    }
+    /* freier Text: hoechstens ein Drittel der Breite, sonst "..." */
+    lv_label_set_long_mode(k->text, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_max_width(k->text, lv_display_get_horizontal_resolution(NULL) / 3, 0);
     lv_label_set_text(k->wlan, LV_SYMBOL_WIFI);
     kopf_temp_zeigen(k);
+    kopf_text_zeigen(k);
     kopf_zeit_zeigen(k);
     kopf_netz_zeigen(k);
     return z;
@@ -1128,13 +1322,28 @@ void ui_konfig_uebernehmen(const char *json)
         s_klick_timer = NULL;
     }
     s_klick_id = -1;
-    /* Energie-Kacheln zuerst freigeben, solange ihre Objekte noch bestehen */
-    for (int i = 0; i < MAX_ID; i++) {
-        if (s_k[i].energie) {
-            ui_energie_freigeben(s_k[i].energie);
-            s_k[i].energie = NULL;
-        }
+    if (s_halten_timer) {
+        lv_timer_delete(s_halten_timer);
+        s_halten_timer = NULL;
     }
+    /* Energie-, Diagramm- und Kamera-Kacheln zuerst freigeben, solange ihre
+     * Objekte noch bestehen */
+    for (int i = 0; i < MAX_ID; i++) {
+        kachel_t *k = &s_k[i];
+        if (!k->griff) {
+            continue;
+        }
+        switch (k->typ) {
+        case KT_ENERGIE:  ui_energie_freigeben(k->griff);  break;
+        case KT_DIAGRAMM: ui_diagramm_freigeben(k->griff); break;
+        case KT_KAMERA:   ui_kamera_freigeben(k->griff);   break;
+        default:          break;
+        }
+        k->griff = NULL;
+    }
+    /* Kopfzeile fuer alle Seiten (vor dem Aufbau: Rasterhoehe haengt davon ab) */
+    kopf_cfg_lesen(root);
+    halten_anmelden();
     lv_obj_t *scr = s_haupt;   /* nicht lv_screen_active(): evtl. ist die Einrichtung offen */
     lv_obj_clean(scr);
     s_warte_lbl = NULL;
@@ -1178,30 +1387,36 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_set_style_pad_row(seite, 12, 0);
         lv_obj_set_flex_flow(seite, LV_FLEX_FLOW_COLUMN);
 
-        /* Kopfzeile: Seitenname links, Status rechts */
-        lv_obj_t *kopf = lv_obj_create(seite);
-        lv_obj_remove_style_all(kopf);
-        lv_obj_set_size(kopf, lv_pct(100), LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(kopf, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(kopf, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_add_flag(kopf, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_pad_ver(kopf, 10, 0);
-        lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSED, NULL);
-        lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSING, NULL);
-        char name[96], titel[112];
-        text_anpassen(name, sizeof(name), text(sj, "name"));
-        if (anzahl > 1) {
-            snprintf(titel, sizeof(titel), "%s  %d/%d", name, s + 1, anzahl);
-        } else {
-            strlcpy(titel, name, sizeof(titel));
+        /* Kopfzeile: Seitenname links, Status rechts; ohne Kopfzeile beginnt
+         * das Raster am Seitenrand (y = 20) */
+        if (s_kopf_cfg.zeigen) {
+            lv_obj_t *kopf = lv_obj_create(seite);
+            lv_obj_remove_style_all(kopf);
+            lv_obj_set_size(kopf, lv_pct(100), LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(kopf, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(kopf, s_kopf_cfg.titel ? LV_FLEX_ALIGN_SPACE_BETWEEN : LV_FLEX_ALIGN_END,
+                                  LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_add_flag(kopf, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_pad_ver(kopf, 10, 0);
+            lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSED, NULL);
+            lv_obj_add_event_cb(kopf, kopf_event, LV_EVENT_PRESSING, NULL);
+            if (s_kopf_cfg.titel) {
+                char name[96], titel[112];
+                text_anpassen(name, sizeof(name), text(sj, "name"));
+                if (anzahl > 1) {
+                    snprintf(titel, sizeof(titel), "%s  %d/%d", name, s + 1, anzahl);
+                } else {
+                    strlcpy(titel, name, sizeof(titel));
+                }
+                lv_obj_t *tl = lv_label_create(kopf);
+                lv_label_set_text(tl, titel);
+                lv_obj_set_style_text_font(tl, schrift_text(28), 0);
+                lv_obj_set_style_text_color(tl, lv_color_hex(FARBE_TEXT_HELL), 0);
+                lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
+                lv_obj_set_flex_grow(tl, 1);
+            }
+            kopf_info(kopf);
         }
-        lv_obj_t *tl = lv_label_create(kopf);
-        lv_label_set_text(tl, titel);
-        lv_obj_set_style_text_font(tl, schrift_text(28), 0);
-        lv_obj_set_style_text_color(tl, lv_color_hex(FARBE_TEXT_HELL), 0);
-        lv_label_set_long_mode(tl, LV_LABEL_LONG_DOT);
-        lv_obj_set_flex_grow(tl, 1);
-        kopf_info(kopf);
 
         /* Raster */
         int32_t *spalten = calloc(sp + 1, sizeof(int32_t));
@@ -1245,19 +1460,24 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_center(l);
     }
 
-    /* Energie-Kacheln: erst jetzt (einmal Layout berechnen), damit die
-     * Container beim Erzeugen ihre endgueltige Groesse haben */
-    bool energie_da = false;
+    /* Energie-, Diagramm- und Kamera-Kacheln: erst jetzt (einmal Layout
+     * berechnen), damit die Container beim Erzeugen ihre endgueltige Groesse haben */
+    bool modul_da = false;
     for (int i = 0; i < MAX_ID; i++) {
-        energie_da |= s_k[i].obj && s_k[i].typ == KT_ENERGIE;
+        modul_da |= s_k[i].obj && INHALT_MODUL(s_k[i].typ);
     }
-    if (energie_da) {
+    if (modul_da) {
         lv_obj_update_layout(scr);
     }
     for (int i = 0; i < MAX_ID; i++) {
         kachel_t *k = &s_k[i];
-        if (k->obj && k->typ == KT_ENERGIE && k->cfg) {
-            k->energie = ui_energie_erzeugen(k->obj, text(k->cfg, "typ"), k->cfg);
+        if (k->obj && k->cfg) {
+            switch (k->typ) {
+            case KT_ENERGIE:  k->griff = ui_energie_erzeugen(k->obj, "energie", k->cfg); break;
+            case KT_DIAGRAMM: k->griff = ui_diagramm_erzeugen(k->obj, k->cfg);          break;
+            case KT_KAMERA:   k->griff = ui_kamera_erzeugen(k->obj, k->cfg);            break;
+            default:          break;
+            }
         }
         k->cfg = NULL;   /* zeigt in root, das gleich geloescht wird */
     }
@@ -1307,10 +1527,18 @@ void ui_trend_setzen(int id, const cJSON *paket)
 
 void ui_energie_setzen(int id, const cJSON *paket)
 {
-    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || !s_k[id].energie) {
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || s_k[id].typ != KT_ENERGIE || !s_k[id].griff) {
         return;
     }
-    ui_energie_paket(s_k[id].energie, paket);
+    ui_energie_paket(s_k[id].griff, paket);
+}
+
+void ui_diagramm_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || s_k[id].typ != KT_DIAGRAMM || !s_k[id].griff) {
+        return;
+    }
+    ui_diagramm_paket(s_k[id].griff, paket);
 }
 
 void ui_kalender_setzen(int id, const cJSON *paket)
@@ -1339,32 +1567,30 @@ void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwes
         }
     }
 
-    /* Uhrzeit, nur bei Aenderung neu zeichnen */
-    char z[8] = "";
-    if (zeit_gueltig()) {
-        time_t jetzt = time(NULL);
-        struct tm t;
-        localtime_r(&jetzt, &t);
-        strftime(z, sizeof(z), "%H:%M", &t);
-    }
-    if (strcmp(z, s_zeit) != 0) {
-        strlcpy(s_zeit, z, sizeof(s_zeit));
-        for (int i = 0; i < s_kopf_anzahl; i++) {
-            kopf_zeit_zeigen(&s_kopf[i]);
-        }
-    }
-    (void)s_konfiguriert;
+    /* Uhrzeit/Datum, nur bei Aenderung neu zeichnen (mit Sekunden zusaetzlich
+     * per s_sek_timer) */
+    kopf_uhr_aktualisieren();
 }
 
-void ui_kopf_temperatur(const char *t)
+void ui_kopf_setzen(const char *temp, const char *t)
 {
-    if (strcmp(t, s_temp) == 0) {
-        return;
+    if (strcmp(temp, s_temp) != 0) {
+        strlcpy(s_temp, temp, sizeof(s_temp));
+        for (int i = 0; i < s_kopf_anzahl; i++) {
+            kopf_temp_zeigen(&s_kopf[i]);
+        }
     }
-    strlcpy(s_temp, t, sizeof(s_temp));
-    for (int i = 0; i < s_kopf_anzahl; i++) {
-        kopf_temp_zeigen(&s_kopf[i]);
+    if (strcmp(t, s_kopf_text) != 0) {
+        strlcpy(s_kopf_text, t, sizeof(s_kopf_text));
+        for (int i = 0; i < s_kopf_anzahl; i++) {
+            kopf_text_zeigen(&s_kopf[i]);
+        }
     }
+}
+
+bool ui_wach(void)
+{
+    return s_sperre == NULL || lv_obj_has_flag(s_sperre, LV_OBJ_FLAG_HIDDEN);
 }
 
 void ui_sperre(bool aktiv)

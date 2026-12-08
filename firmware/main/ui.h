@@ -24,19 +24,24 @@ void ui_wert_setzen(int id, const char *text, bool an, float wert, int32_t farbe
 void ui_trend_setzen(int id, const cJSON *paket);
 void ui_energie_setzen(int id, const cJSON *paket);
 void ui_kalender_setzen(int id, const cJSON *paket);
+/* Paket aus <topic>/diagramm/<id> (balken/linie, docs/schnittstelle-kacheln-3.md 3.3) */
+void ui_diagramm_setzen(int id, const cJSON *paket);
 
-/* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung) und Uhrzeit, 2x pro Sekunde */
+/* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung), Uhrzeit und Datum, 2x pro Sekunde */
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);
 
 /* Sperre: im Ruhezustand weckt die erste Beruehrung nur das Display,
  * ohne eine Kachel auszuloesen. */
 void ui_sperre(bool aktiv);
+/* false, solange die Ruhe-Sperre aktiv ist (Display schlaeft); nur im Display-Lock */
+bool ui_wach(void);
 
 /* Bildschirm mit den Seiten (fuer die Rueckkehr aus der Einrichtung) */
 lv_obj_t *ui_hauptbildschirm(void);
 
-/* Kopfzeile: Temperatur aus Symcon ("" = ausblenden) */
-void ui_kopf_temperatur(const char *t);
+/* Kopfzeile: Temperatur und freier Text aus <topic>/kopf ("" = ausblenden);
+ * gezeigt nur, wenn config "kopf" das Feld einschaltet */
+void ui_kopf_setzen(const char *temp, const char *text);
 
 /* Meldung mittig ueber allem (z. B. Firmware-Update), NULL = ausblenden */
 void ui_meldung(const char *text);

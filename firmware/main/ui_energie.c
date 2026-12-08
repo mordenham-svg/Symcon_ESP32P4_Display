@@ -1,15 +1,16 @@
 /*
- * ui_energie.c – Energie-Kacheln
+ * ui_energie.c – Energie-Kachel
  *
  *  - Typ "energie": Energiefluss mit Kreisen je Rolle (PV, Netz, Haus in der Mitte,
  *    Akku mit SoC, Gas, Wasser, CO2-neutral), Linien zum Haus, laufenden Punkten
  *    (Modus "leistung") und anteiligem Ring um das Haus (Feld "r").
  *    Modus "tag" zeigt Tagessummen (kWh/m3), Linien ohne Punkte. Der Modus kommt
  *    aus dem Paket (Feld "modus"); Antippen behandelt ui.c (aktion an Symcon).
- *  - Typ "balken": 24 Stundenbalken des Tages, gestapelt (Strom) oder einfach,
- *    Achse 0/6/12/18 Uhr, Plakette mit Tagessumme oben rechts.
+ *    Es werden nur Kreise fuer Rollen aus config.energie.rollen gezeigt
+ *    (docs/schnittstelle-kacheln-3.md 2), auch Haus nur, wenn dort enthalten.
+ *  - Balken- und Liniendiagramme ("balken"/"linie") stehen in ui_diagramm.c.
  *
- * Formate: docs/energie-kacheln.md 2.2 / 3.1, Schnittstelle: docs/schnittstelle-kacheln-2.md 7.
+ * Formate: docs/energie-kacheln.md 2.2 / 3.1, Schnittstelle: docs/schnittstelle-kacheln-2.md 7, -3.md 2.
  *
  * Alle Funktionen laufen im LVGL-Kontext (Display-Lock gehalten).
  *
@@ -32,10 +33,7 @@ static const char *TAG = "ui_energie";
 
 /* ------------------------------------------------------------------ Farben */
 
-#define FARBE_TEXT_HELL   0xe8eaed
-#define FARBE_TEXT_DUNKEL 0x1a1a1a
 #define FARBE_RING_GRUND  0x3a414b   /* dunkler Hintergrundring um das Haus */
-#define FARBE_PLAKETTE    0x3a414b   /* Plakette der Strom-Balken */
 
 /* Standardfarben der Rollen (energie-kacheln.md 3.1) */
 #define FARBE_PV      0xf2b33d
@@ -55,8 +53,6 @@ static const int SYMBOL_STUFEN[] = {72, 60, 44, 30, 22};
 #define ANZ(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 /* ------------------------------------------------------------------ Datentypen */
-
-typedef enum { ART_ENERGIE, ART_BALKEN } art_t;
 
 /* Kreise der Energie-Kachel; Lage im Raster 3 x 3 (energie-kacheln.md 5.3) */
 enum { K_CO2, K_PV, K_GAS, K_HAUS, K_NETZ, K_WASSER, K_AKKU, K_ANZ };
@@ -95,22 +91,14 @@ typedef struct {
     int32_t  x1, y1, x2, y2;   /* Quelle -> Haus, relativ zur Wurzel */
 } fluss_t;
 
-#define STUNDEN 24
-enum { B_BEZUG, B_PV, B_ENTL, B_EINSP, B_LADEN, B_ANZ };
-static const char *const BALKEN_FELD[B_ANZ] = {"bezug", "pv", "entl", "einsp", "laden"};
-static const char *const BALKEN_ROLLE[B_ANZ] = {"netz_bezug", "pv", "akku_entladen", "netz_einsp", "akku_laden"};
-static const uint32_t BALKEN_STANDARD[B_ANZ] = {FARBE_NETZ, FARBE_PV, FARBE_AKKU, FARBE_EINSP, FARBE_LADEN};
-
 typedef struct energie_s energie_t;
 struct energie_s {
-    art_t      art;
     lv_obj_t  *wurzel;         /* NULL, sobald LVGL die Objekte geloescht hat */
     lv_obj_t  *titel;
     lv_obj_t  *modus_lbl;
     energie_t *naechster;      /* Liste aller Energie-Kacheln (gemeinsamer Timer) */
-    const lv_font_t *klein;    /* Schrift fuer Titel, Modus, Achse */
+    const lv_font_t *klein;    /* Schrift fuer Titel und Modus */
 
-    /* ---- energie ---- */
     kreis_t    k[K_ANZ];
     lv_obj_t  *ring_grund, *ring[3];
     uint32_t   farbe_einsp, farbe_laden;
@@ -121,18 +109,6 @@ struct energie_s {
     int32_t    wert_px, wert2_px;
     float      tempo_skala;
 
-    /* ---- balken ---- */
-    lv_obj_t  *plakette, *plakette_lbl;
-    lv_obj_t  *achse[4];
-    bool       b_gueltig, b_einfach, b_m3;
-    int        b_n;            /* Stunden mit Daten (bis einschliesslich laufender) */
-    int32_t    b_reihe[B_ANZ][STUNDEN];
-    int32_t    b_w[STUNDEN];
-    int32_t    b_sum;
-    bool       b_sum_da;
-    uint32_t   b_farbe[B_ANZ];
-    uint32_t   b_farbe_einfach;
-    int32_t    px, py, pb, ph; /* Zeichenflaeche der Balken (relativ zur Wurzel) */
 };
 
 static energie_t  *s_liste;   /* alle lebenden Energie-Kacheln */
@@ -144,12 +120,6 @@ static uint32_t    s_takt;    /* aktuelle Periode des Timers */
 #define TAKT_RUHE_MS  250     /* nur Sichtbarkeit pruefen */
 
 /* ------------------------------------------------------------------ Hilfen */
-
-static lv_color_t text_farbe_fuer(uint32_t hintergrund)
-{
-    uint32_t r = (hintergrund >> 16) & 0xff, g = (hintergrund >> 8) & 0xff, b = hintergrund & 0xff;
-    return lv_color_hex((r * 299 + g * 587 + b * 114) / 1000 > 150 ? FARBE_TEXT_DUNKEL : FARBE_TEXT_HELL);
-}
 
 /* dunkle Rollenfarben (z. B. Gas) fuer Symbole/Linien auf dunklem Grund aufhellen */
 static lv_color_t sichtbare_farbe(uint32_t f)
@@ -343,7 +313,7 @@ static void timer_cb(lv_timer_t *t)
     }
     bool laeuft = false;
     for (energie_t *e = s_liste; e; e = e->naechster) {
-        if (e->art != ART_ENERGIE || e->tag || !kachel_sichtbar(e) || e->punkt_abstand <= 0) {
+        if (e->tag || !kachel_sichtbar(e) || e->punkt_abstand <= 0) {
             continue;
         }
         for (int i = 0; i < K_ANZ; i++) {
@@ -492,8 +462,9 @@ static void energie_darstellen(energie_t *e)
         case K_WASSER: da = hat(w, F_WASSER); break;
         default:       da = hat(w, F_CO2); break;
         }
-        /* Gas/Wasser haben selten Momentanwerte: im Modus "leistung" nur mit Wert zeigen */
-        bool zeigen = da || (k->konfiguriert && !(!tag && (i == K_GAS || i == K_WASSER)));
+        /* nur Rollen aus config.energie.rollen; Gas/Wasser haben selten Momentanwerte:
+           im Modus "leistung" nur mit Wert zeigen */
+        bool zeigen = k->konfiguriert && (da || i == K_HAUS || !(!tag && (i == K_GAS || i == K_WASSER)));
         k->sichtbar = zeigen;
         if (!k->kreis) {
             continue;
@@ -566,6 +537,17 @@ static void energie_darstellen(energie_t *e)
     }
 
     ring_setzen(e, w);
+    if (!e->k[K_HAUS].sichtbar) {
+        /* Haus nicht belegt: kein Ring */
+        lv_obj_t *ringe[4] = {e->ring_grund, e->ring[0], e->ring[1], e->ring[2]};
+        for (int i = 0; i < 4; i++) {
+            if (ringe[i]) {
+                lv_obj_add_flag(ringe[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+    } else if (e->ring_grund) {
+        lv_obj_remove_flag(e->ring_grund, LV_OBJ_FLAG_HIDDEN);
+    }
 
     /* Linien und Punkte: Leistung > 0 = Richtung Haus */
     static const int8_t FELD_FUER_KREIS[K_ANZ] = {-1, F_PV, F_GAS, -1, F_NETZ, F_WASSER, F_AKKU};
@@ -781,7 +763,6 @@ static void energie_aufbauen(energie_t *e, const cJSON *cfg)
     for (int i = 0; i < K_ANZ; i++) {
         e->k[i].farbe = KREIS_FARBE[i];
     }
-    e->k[K_HAUS].konfiguriert = true;
 
     /* Rollen: Farbe je Kreis. Vorrang: genaue Rolle (z. B. "netz") vor Bezugsrolle
        ("netz_bezug", "akku_entladen"); Einspeisung/Laden/SoC faerben den Kreis nicht. */
@@ -885,307 +866,13 @@ static void energie_paket(energie_t *e, const cJSON *p)
     energie_darstellen(e);
 }
 
-/* ------------------------------------------------------------------ Balken */
-
-static void balken_plakette(energie_t *e)
-{
-    if (!e->plakette_lbl) {
-        return;
-    }
-    char t[32];
-    if (!e->b_gueltig) {
-        strcpy(t, "--");
-    } else {
-        int64_t s = 0;
-        if (e->b_sum_da) {
-            s = e->b_sum;
-        } else if (e->b_einfach) {
-            for (int i = 0; i < e->b_n; i++) s += e->b_w[i];
-        } else {
-            /* "sum" (Hausverbrauch) fehlt: Naeherung aus Bezug, PV und Entladung */
-            for (int i = 0; i < e->b_n; i++) s += e->b_reihe[B_BEZUG][i] + e->b_reihe[B_PV][i] + e->b_reihe[B_ENTL][i];
-        }
-        int32_t s32 = (int32_t)LV_CLAMP(-2000000000LL, s, 2000000000LL);
-        if (e->b_einfach && e->b_m3) {
-            fmt_m3(t, sizeof(t), s32);
-        } else {
-            fmt_wh(t, sizeof(t), s32);
-        }
-    }
-    uint32_t bg = e->b_einfach ? e->b_farbe_einfach : FARBE_PLAKETTE;
-    lv_obj_set_style_bg_color(e->plakette, lv_color_hex(bg), 0);
-    lv_obj_set_style_text_color(e->plakette_lbl, text_farbe_fuer(bg), 0);
-    if (strcmp(lv_label_get_text(e->plakette_lbl), t) != 0) {
-        lv_label_set_text(e->plakette_lbl, t);
-    }
-}
-
-static void balken_layout(energie_t *e)
-{
-    int32_t W = lv_obj_get_width(e->wurzel);
-    int32_t H = lv_obj_get_height(e->wurzel);
-    if (W <= 0 || H <= 0) {
-        return;
-    }
-    int klein_px = stufe(TEXT_STUFEN, ANZ(TEXT_STUFEN), LV_CLAMP(14, LV_MIN(W / 16, H / 9), 24));
-    e->klein = schrift_text(klein_px);
-    int32_t zeile = lv_font_get_line_height(e->klein);
-
-    lv_obj_set_style_text_font(e->plakette_lbl, e->klein, 0);
-    lv_obj_set_style_pad_hor(e->plakette, zeile / 2, 0);
-    lv_obj_set_style_pad_ver(e->plakette, 2, 0);
-    lv_obj_set_style_radius(e->plakette, (zeile + 4) / 2, 0);
-    lv_obj_align(e->plakette, LV_ALIGN_TOP_RIGHT, 0, 0);
-    if (e->titel) {
-        lv_obj_set_style_text_font(e->titel, e->klein, 0);
-        lv_obj_set_width(e->titel, W * 55 / 100);
-        lv_obj_align(e->titel, LV_ALIGN_TOP_LEFT, 0, 2);
-    }
-
-    int32_t kopf = zeile + 4 + 6;
-    e->px = 0;
-    e->pb = W;
-    e->py = kopf;
-    e->ph = H - kopf - zeile - 2;
-    if (e->ph < 10) {
-        e->ph = 10;
-    }
-
-    static const int STUNDE[4] = {0, 6, 12, 18};
-    static const char *const TXT[4] = {"0", "6", "12", "18"};
-    for (int i = 0; i < 4; i++) {
-        if (!e->achse[i]) {
-            continue;
-        }
-        lv_obj_set_style_text_font(e->achse[i], e->klein, 0);
-        lv_label_set_text(e->achse[i], TXT[i]);
-        lv_point_t g;
-        lv_text_get_size(&g, TXT[i], e->klein, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        /* mittig unter dem Balken der Stunde */
-        int32_t x = e->px + STUNDE[i] * e->pb / STUNDEN + e->pb / (2 * STUNDEN) - g.x / 2;
-        lv_obj_set_pos(e->achse[i], LV_MAX(0, x), H - zeile);
-    }
-    balken_plakette(e);
-    lv_obj_invalidate(e->wurzel);
-}
-
-static void rechteck(lv_layer_t *layer, lv_draw_rect_dsc_t *d, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
-{
-    if (x2 < x1 || y2 < y1) {
-        return;
-    }
-    lv_area_t a = {x1, y1, x2, y2};
-    lv_draw_rect(layer, d, &a);
-}
-
-static void balken_zeichnen(lv_event_t *ev)
-{
-    energie_t *e = lv_event_get_user_data(ev);
-    if (!e->wurzel || e->pb <= 0) {
-        return;
-    }
-    lv_layer_t *layer = lv_event_get_layer(ev);
-    lv_area_t k;
-    lv_obj_get_coords(e->wurzel, &k);
-    int32_t ox = k.x1 + e->px, oy = k.y1 + e->py;
-
-    /* bei schmaler Kachel 12 Balken (je zwei Stunden zusammengefasst) */
-    int gruppe = e->pb < 200 ? 2 : 1;
-    int anzahl = STUNDEN / gruppe;
-    int32_t pos[STUNDEN] = {0}, neg[STUNDEN] = {0};
-    int32_t teil[STUNDEN][B_ANZ];
-    memset(teil, 0, sizeof(teil));
-    int64_t pos_max = 0, neg_max = 0;
-    int gefuellt = 0;
-    if (e->b_gueltig) {
-        for (int h = 0; h < e->b_n && h < STUNDEN; h++) {
-            int g = h / gruppe;
-            gefuellt = g + 1;
-            if (e->b_einfach) {
-                teil[g][0] += LV_MAX(0, e->b_w[h]);
-            } else {
-                for (int r = 0; r < B_ANZ; r++) {
-                    teil[g][r] += LV_MAX(0, e->b_reihe[r][h]);
-                }
-            }
-        }
-        for (int g = 0; g < gefuellt; g++) {
-            if (e->b_einfach) {
-                pos[g] = teil[g][0];
-            } else {
-                pos[g] = teil[g][B_BEZUG] + teil[g][B_PV] + teil[g][B_ENTL];
-                neg[g] = teil[g][B_EINSP] + teil[g][B_LADEN];
-            }
-            pos_max = LV_MAX(pos_max, pos[g]);
-            neg_max = LV_MAX(neg_max, neg[g]);
-        }
-    }
-    /* gleicher Massstab oben und unten; Nulllinie anteilig */
-    int64_t gesamt = pos_max + neg_max;
-    int32_t null_y = gesamt > 0 ? oy + (int32_t)(e->ph * pos_max / gesamt) : oy + e->ph;
-
-    lv_draw_rect_dsc_t d;
-    lv_draw_rect_dsc_init(&d);
-    d.bg_opa = LV_OPA_COVER;
-
-    if (gesamt > 0) {
-        for (int g = 0; g < gefuellt; g++) {
-            int32_t x1 = ox + g * e->pb / anzahl;
-            int32_t x2 = ox + (g + 1) * e->pb / anzahl - 1;
-            int32_t luecke = (x2 - x1 + 1) >= 6 ? LV_MAX(1, (x2 - x1 + 1) / 5) : 0;
-            x2 -= luecke;
-            bool laufend = g == gefuellt - 1;
-            if (e->b_einfach) {
-                lv_color_t c = lv_color_hex(e->b_farbe_einfach);
-                d.bg_color = laufend ? lv_color_lighten(c, LV_OPA_30) : c;
-                int32_t y = null_y - (int32_t)((int64_t)pos[g] * e->ph / gesamt);
-                rechteck(layer, &d, x1, y, x2, null_y - 1);
-                continue;
-            }
-            /* nach oben: Bezug, PV, Entladung */
-            int64_t kum = 0;
-            static const int OBEN[3] = {B_BEZUG, B_PV, B_ENTL};
-            for (int i = 0; i < 3; i++) {
-                int32_t v = teil[g][OBEN[i]];
-                if (v <= 0) {
-                    continue;
-                }
-                int32_t yu = null_y - (int32_t)(kum * e->ph / gesamt);
-                kum += v;
-                int32_t yo = null_y - (int32_t)(kum * e->ph / gesamt);
-                lv_color_t c = lv_color_hex(e->b_farbe[OBEN[i]]);
-                d.bg_color = laufend ? lv_color_lighten(c, LV_OPA_30) : c;
-                rechteck(layer, &d, x1, yo, x2, yu - 1);
-            }
-            /* nach unten: Einspeisung, Laden */
-            kum = 0;
-            static const int UNTEN[2] = {B_EINSP, B_LADEN};
-            for (int i = 0; i < 2; i++) {
-                int32_t v = teil[g][UNTEN[i]];
-                if (v <= 0) {
-                    continue;
-                }
-                int32_t yo = null_y + (int32_t)(kum * e->ph / gesamt);
-                kum += v;
-                int32_t yu = null_y + (int32_t)(kum * e->ph / gesamt);
-                lv_color_t c = lv_color_hex(e->b_farbe[UNTEN[i]]);
-                d.bg_color = laufend ? lv_color_lighten(c, LV_OPA_30) : c;
-                rechteck(layer, &d, x1, yo + 1, x2, yu);
-            }
-        }
-    }
-
-    /* Nulllinie */
-    d.bg_color = lv_obj_get_style_text_color(e->wurzel, 0);
-    d.bg_opa = LV_OPA_50;
-    rechteck(layer, &d, ox, null_y, ox + e->pb - 1, null_y);
-}
-
-static void balken_aufbauen(energie_t *e, const cJSON *cfg)
-{
-    const cJSON *bj = cJSON_GetObjectItem(cfg, "balken");
-    e->b_einfach = strcmp(text_aus(bj, "ansicht"), "einfach") == 0;
-    for (int i = 0; i < B_ANZ; i++) {
-        e->b_farbe[i] = BALKEN_STANDARD[i];
-    }
-    e->b_farbe_einfach = FARBE_NETZ;
-    e->b_m3 = false;
-
-    const cJSON *ro;
-    bool erste = true;
-    cJSON_ArrayForEach(ro, cJSON_GetObjectItem(bj, "rollen")) {
-        const char *r = text_aus(ro, "r");
-        for (int i = 0; i < B_ANZ; i++) {
-            if (!strcmp(r, BALKEN_ROLLE[i]) || (i == B_BEZUG && !strcmp(r, "netz"))
-                || (i == B_ENTL && !strcmp(r, "akku"))) {
-                e->b_farbe[i] = farbe_aus(ro, "f", BALKEN_STANDARD[i]);
-            }
-        }
-        if (erste) {
-            /* einfache Ansicht: erste Rolle bestimmt Farbe und Einheit */
-            erste = false;
-            bool gas = !strcmp(r, "gas"), wasser = !strcmp(r, "wasser");
-            e->b_m3 = gas || wasser;
-            int ki = kreis_fuer_rolle(r);
-            uint32_t standard = gas ? FARBE_GAS : wasser ? FARBE_WASSER : ki >= 0 ? KREIS_FARBE[ki] : FARBE_NETZ;
-            e->b_farbe_einfach = farbe_aus(ro, "f", standard);
-        }
-    }
-
-    e->plakette = lv_obj_create(e->wurzel);
-    lv_obj_remove_style_all(e->plakette);
-    lv_obj_remove_flag(e->plakette, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(e->plakette, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(e->plakette, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(e->plakette, LV_OPA_COVER, 0);
-    e->plakette_lbl = label_neu(e->plakette);
-
-    for (int i = 0; i < 4; i++) {
-        e->achse[i] = label_neu(e->wurzel);
-        lv_obj_set_style_text_opa(e->achse[i], LV_OPA_60, 0);
-    }
-    lv_obj_add_event_cb(e->wurzel, balken_zeichnen, LV_EVENT_DRAW_MAIN, e);
-}
-
-/* Zahlenreihe mit hoechstens 24 Werten; fehlende Werte = 0. Liefert die Laenge. */
-static int reihe_lesen(const cJSON *a, int32_t *ziel)
-{
-    memset(ziel, 0, STUNDEN * sizeof(int32_t));
-    if (!cJSON_IsArray(a)) {
-        return 0;
-    }
-    int n = 0;
-    const cJSON *z;
-    cJSON_ArrayForEach(z, a) {
-        if (n >= STUNDEN) {
-            break;
-        }
-        if (!ganzzahl(z, &ziel[n])) {
-            ziel[n] = 0;
-        }
-        n++;
-    }
-    return n;
-}
-
-static void balken_paket(energie_t *e, const cJSON *p)
-{
-    int laenge = 0;
-    const cJSON *w = cJSON_GetObjectItem(p, "w");
-    if (cJSON_IsArray(w)) {
-        e->b_einfach = true;
-        laenge = reihe_lesen(w, e->b_w);
-    } else {
-        e->b_einfach = false;
-        for (int i = 0; i < B_ANZ; i++) {
-            int l = reihe_lesen(cJSON_GetObjectItem(p, BALKEN_FELD[i]), e->b_reihe[i]);
-            if (l > laenge) {
-                laenge = l;
-            }
-        }
-    }
-    int32_t n;
-    e->b_n = ganzzahl(cJSON_GetObjectItem(p, "n"), &n) ? LV_CLAMP(0, n, STUNDEN) : laenge;
-    e->b_sum_da = ganzzahl(cJSON_GetObjectItem(p, "sum"), &e->b_sum);
-    e->b_gueltig = true;
-    if (e->wurzel) {
-        balken_plakette(e);
-        lv_obj_invalidate(e->wurzel);
-    }
-}
-
 /* ------------------------------------------------------------------ Gemeinsam */
 
 static void wurzel_groesse(lv_event_t *ev)
 {
     energie_t *e = lv_event_get_user_data(ev);
-    if (!e->wurzel) {
-        return;
-    }
-    if (e->art == ART_ENERGIE) {
+    if (e->wurzel) {
         energie_layout(e);
-    } else {
-        balken_layout(e);
     }
 }
 
@@ -1201,8 +888,6 @@ static void wurzel_geloescht(lv_event_t *ev)
         e->k[i].kreis = e->k[i].sym = e->k[i].wert = e->k[i].wert2 = NULL;
         e->fl[i].aktiv = false;
     }
-    e->plakette = e->plakette_lbl = NULL;
-    memset(e->achse, 0, sizeof(e->achse));
     liste_entfernen(e);
 }
 
@@ -1211,13 +896,9 @@ void *ui_energie_erzeugen(lv_obj_t *kachel, const char *typ, const cJSON *cfg)
     if (!kachel || !typ) {
         return NULL;
     }
-    art_t art;
-    if (!strcmp(typ, "energie")) {
-        art = ART_ENERGIE;
-    } else if (!strcmp(typ, "balken")) {
-        art = ART_BALKEN;
-    } else {
-        ESP_LOGW(TAG, "unbekannter Typ \"%s\"", typ);
+    if (strcmp(typ, "energie") != 0) {
+        /* "balken"/"linie" zeichnet ui_diagramm.c */
+        ESP_LOGW(TAG, "Typ \"%s\" gehoert nicht zu ui_energie", typ);
         return NULL;
     }
     energie_t *e = heap_caps_calloc(1, sizeof(energie_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -1228,7 +909,6 @@ void *ui_energie_erzeugen(lv_obj_t *kachel, const char *typ, const cJSON *cfg)
         ESP_LOGE(TAG, "kein Speicher");
         return NULL;
     }
-    e->art = art;
 
     /* Wurzel: fuellt die Innenflaeche der Kachel, ausserhalb des Kachel-Layouts */
     lv_obj_t *w = lv_obj_create(kachel);
@@ -1247,23 +927,15 @@ void *ui_energie_erzeugen(lv_obj_t *kachel, const char *typ, const cJSON *cfg)
         lv_label_set_long_mode(e->titel, LV_LABEL_LONG_DOT);
     }
 
-    if (art == ART_ENERGIE) {
-        energie_aufbauen(e, cfg);
-    } else {
-        balken_aufbauen(e, cfg);
-    }
+    energie_aufbauen(e, cfg);
     lv_obj_add_event_cb(w, wurzel_groesse, LV_EVENT_SIZE_CHANGED, e);
     lv_obj_add_event_cb(w, wurzel_geloescht, LV_EVENT_DELETE, e);
     liste_eintragen(e);
 
     /* Groesse evtl. schon bekannt, sonst folgt LV_EVENT_SIZE_CHANGED */
     lv_obj_update_layout(w);
-    if (art == ART_ENERGIE) {
-        energie_layout(e);
-        energie_darstellen(e);
-    } else {
-        balken_layout(e);
-    }
+    energie_layout(e);
+    energie_darstellen(e);
     return e;
 }
 
@@ -1273,11 +945,7 @@ void ui_energie_paket(void *h, const cJSON *paket)
     if (!e || !cJSON_IsObject(paket)) {
         return;
     }
-    if (e->art == ART_ENERGIE) {
-        energie_paket(e, paket);
-    } else {
-        balken_paket(e, paket);
-    }
+    energie_paket(e, paket);
 }
 
 void ui_energie_freigeben(void *h)

@@ -55,7 +55,7 @@ static void wert_auswerten(int id, const char *json)
     cJSON_Delete(w);
 }
 
-/* trend/<id>, energie/<id>, kalender/<id>: JSON ausserhalb der Sperre lesen,
+/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>: JSON ausserhalb der Sperre lesen,
  * dann im LVGL-Kontext an ui.c weitergeben */
 static void paket_weiterleiten(int id, const char *json, void (*ziel)(int, const cJSON *))
 {
@@ -88,12 +88,14 @@ static void nachricht(const char *top, const char *daten)
         cJSON *k = cJSON_Parse(daten);
         if (k) {
             const cJSON *temp = cJSON_GetObjectItem(k, "temp");
+            const cJSON *txt = cJSON_GetObjectItem(k, "text");   /* nur wenn belegt */
             const cJSON *zeit = cJSON_GetObjectItem(k, "zeit");
             if (cJSON_IsNumber(zeit)) {
                 zeit_von_symcon((time_t)zeit->valuedouble);
             }
             if (anzeige_sperren(1000)) {
-                ui_kopf_temperatur(cJSON_IsString(temp) ? temp->valuestring : "");
+                ui_kopf_setzen(cJSON_IsString(temp) ? temp->valuestring : "",
+                               cJSON_IsString(txt) ? txt->valuestring : "");
                 anzeige_freigeben();
             }
             cJSON_Delete(k);
@@ -106,6 +108,8 @@ static void nachricht(const char *top, const char *daten)
         paket_weiterleiten(atoi(rest + 8), daten, ui_energie_setzen);
     } else if (strncmp(rest, "kalender/", 9) == 0) {
         paket_weiterleiten(atoi(rest + 9), daten, ui_kalender_setzen);
+    } else if (strncmp(rest, "diagramm/", 9) == 0) {
+        paket_weiterleiten(atoi(rest + 9), daten, ui_diagramm_setzen);
     }
 }
 
@@ -130,6 +134,9 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         topic(t, sizeof(t), "energie/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
         topic(t, sizeof(t), "kalender/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        /* Etappe Kacheln 3: Balken-/Liniendiagramm (QoS 0) */
+        topic(t, sizeof(t), "diagramm/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");
