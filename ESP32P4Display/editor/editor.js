@@ -29,11 +29,30 @@ const TYPEN = [
   ['schalter', 'Schalter'], ['taster', 'Taster/Skript'],
   ['dimmer', 'Dimmer/Wert'], ['anzeige', 'Anzeige'],
   ['frei', 'Frei'], ['energie', 'Energiefluss'],
-  ['balken', 'Balken'], ['kalender', 'Kalender'],
+  ['balken', 'Balkendiagramm'], ['linie', 'Liniendiagramm'],
+  ['kalender', 'Kalender'], ['kamera', 'Kamera'],
 ];
-// Kacheltypen mit eigener Zeichnung (Daten aus api=vorschau), ohne Variable (schnittstelle-kacheln-2.md 1)
-const SPEZIAL = new Set(['energie', 'balken', 'kalender']);
-const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, kalender: { b: 1, h: 1 } };
+// Kacheltypen mit eigener Zeichnung (Daten aus api=vorschau bzw. Kamerabild), ohne Variable (schnittstelle-kacheln-3.md 1)
+const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera']);
+const DIAGRAMM = new Set(['balken', 'linie']);
+const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, linie: { b: 2, h: 1 }, kalender: { b: 1, h: 1 }, kamera: { b: 1, h: 1 } };
+// Diagramme (schnittstelle-kacheln-3.md 3)
+const MAX_REIHEN = 4;
+const REIHE_FARBEN = [0xf2b33d, 0x3b82f6, 0x2dd4bf, 0xa855f7];
+const ZEITRAEUME = [['6h', '6 Stunden'], ['heute', 'Heute'], ['24h', '24 Stunden'], ['48h', '48 Stunden'], ['7d', '7 Tage'], ['30d', '30 Tage']];
+// Raster je Zeitraum: [Anzahl, Intervall s] für balken / linie (3.2)
+const DIAGRAMM_RASTER = {
+  '6h': { balken: [24, 900], linie: [72, 300] },
+  heute: { balken: [24, 3600], linie: [96, 900] },
+  '24h': { balken: [24, 3600], linie: [96, 900] },
+  '48h': { balken: [48, 3600], linie: [96, 1800] },
+  '7d': { balken: [7, 86400], linie: [84, 7200] },
+  '30d': { balken: [30, 86400], linie: [90, 28800] },
+};
+// Kopfzeile (4.1); Standard wie Migration ohne „Kopf“
+const KOPF_STANDARD = { zeigen: true, titel: true, temperatur: 0, uhr: true, sekunden: false, datum: false, wochentag: false, wlan: true, text: 0 };
+// Kamera (5.1)
+const KAMERA_STANDARD = { url: '', benutzer: '', passwort: '', intervall: 10, vollbild_intervall: 2 };
 const MAX_ZUSTAENDE = 8;
 const ZUSTAND_OPS = [['=', '='], ['!=', '≠'], ['<', '<'], ['<=', '≤'], ['>', '>'], ['>=', '≥'], ['*', 'immer']];
 const TREND_STUFEN = [[0, 'aus'], [1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '1 Woche']];
@@ -55,8 +74,6 @@ const ROLLEN = {
 const ROLLEN_GRUPPEN = {
   energie: [['Leistung jetzt (Modus „Leistung“)', ['pv', 'netz', 'akku', 'akku_soc', 'haus', 'gas', 'wasser']],
     ['Zähler (Tagessummen, Modus „Tag“)', ['netz_bezug', 'netz_einsp', 'akku_laden', 'akku_entladen']]],
-  strom: [['Stundenwerte (gestapelt)', ['netz_bezug', 'pv', 'akku_entladen', 'netz_einsp', 'akku_laden']]],
-  einfach: [['Genau eine Quelle', ['gas', 'wasser']]],
 };
 const EINHEITEN = [['W', 'W'], ['kW', 'kW'], ['Wh', 'Wh'], ['kWh', 'kWh'], ['l', 'l'], ['m3', 'm³'], ['%', '%']];
 const EINHEIT_FAKTOR = { W: 1, kW: 1000, Wh: 1, kWh: 1000, l: 1, m3: 1000, '%': 1 };
@@ -164,10 +181,11 @@ function displayText() {
 
 // ================================================================ Geometrie (reine Funktionen)
 
-/** Rastermaße einer Seite in Display-Pixeln (wie ui.c: Innenabstand 20, Kopfzeile, 12 px, Lücke 16/8) */
+/** Rastermaße einer Seite in Display-Pixeln (wie ui.c: Innenabstand 20, Kopfzeile, 12 px, Lücke 16/8);
+ *  Kopfzeile aus → Raster beginnt bei y0 = 20 (schnittstelle-kacheln-3.md 4.2) */
 function rasterGeometrie(sp, ze) {
   const luecke = (sp > 5 || ze > 5) ? 8 : 16;
-  const x0 = 20, y0 = 20 + KOPF_H + 12;
+  const x0 = 20, y0 = kopfZeigen() ? 20 + KOPF_H + 12 : 20;
   const breite = DISPLAY_B - 40, hoehe = DISPLAY_H - 20 - y0;
   return {
     sp, ze, luecke, x0, y0, breite, hoehe,
@@ -299,9 +317,10 @@ function textGroesse(t, b, h, f, hatSym, hatWert) {
 }
 
 // ================================================================ Zustand und Verlauf
-let zustand = { seiten: [], kacheln: [] };      // Layout (rückgängig machbar)
+let zustand = { seiten: [], kacheln: [], kopf: { ...KOPF_STANDARD } };   // Layout (rückgängig machbar)
 let instanz = { id: 0, name: '', topic: '' };
-let kopfTemp = '';
+let kopfTemp = '';                               // alter Modulstand: fertiger Temperaturtext statt Variablen-ID
+let gespeicherteKacheln = [];                    // Kacheln des zuletzt gespeicherten Layouts (Kamera: erst nach Speichern)
 let bibliothek = { raeume: [], kategorien: [], kalender: [], objekte: [] };
 let bibIndex = new Map();                        // id → Bibliotheksobjekt
 let katIndex = new Map();                        // Kategorie-ID → {id, name, pfad, eltern}
@@ -324,6 +343,7 @@ const ui = {
   bibZu: localStorage.getItem('p4editor.bibzu') === '1',
   vorlagenZu: localStorage.getItem('p4editor.vorlagenzu') === '1',
   einstOffen: false,     // schmale Bildschirme: Einstellungen ohne Auswahl offen
+  kopfEinst: false,      // Einstellungsfeld „Kopfzeile“ offen (Klick auf eine Kopfzeile)
 };
 
 function neueKachel() {
@@ -339,6 +359,58 @@ const energieStandard = (typ) => (typ === 'balken'
   ? { ansicht: 'strom', quellen: [] }
   : { modus: 'leistung', umschalten: true, schwelle_w: 10, quellen: [] });
 const kalenderStandard = () => ({ instanz: (bibliothek.kalender[0] || {}).id || 0, tage: 7, max: 6 });
+const leereReihe = () => ({ variable: 0, name: '', farbe: -1, art: 'wert' });
+const diagrammStandard = () => ({ zeitraum: '24h', gestapelt: false, legende: true, reihen: Array.from({ length: MAX_REIHEN }, leereReihe) });
+const kameraStandard = () => ({ ...KAMERA_STANDARD });
+
+/** Block „diagramm“ (3.1) vervollständigen; im Editor immer 4 Reihen (leere werden beim Speichern hinten abgeschnitten) */
+function diagrammNormal(roh) {
+  const d = istObjekt(roh) ? { ...roh } : {};
+  d.zeitraum = ZEITRAEUME.some(([z]) => z === d.zeitraum) ? d.zeitraum : '24h';
+  d.gestapelt = !!d.gestapelt;
+  d.legende = d.legende !== false;
+  const r = (Array.isArray(d.reihen) ? d.reihen : []).slice(0, MAX_REIHEN).map((x) => {
+    const q = istObjekt(x) ? x : {};
+    return { ...q, variable: Math.max(0, ganz(q.variable, 0)), name: q.name == null ? '' : String(q.name).slice(0, MAX_TEXT),
+      farbe: ganz(q.farbe, -1), art: q.art === 'zaehler' ? 'zaehler' : 'wert' };
+  });
+  while (r.length < MAX_REIHEN) r.push(leereReihe());
+  d.reihen = r;
+  return d;
+}
+
+function kameraNormal(roh) {
+  const c = istObjekt(roh) ? { ...roh } : {};
+  for (const f of ['url', 'benutzer', 'passwort']) c[f] = c[f] == null ? '' : String(c[f]);
+  c.intervall = grenze(ganz(c.intervall, 10), 2, 300);
+  c.vollbild_intervall = grenze(ganz(c.vollbild_intervall, 2), 1, 30);
+  return c;
+}
+
+/** Kopfzeilen-Einstellungen (4.1); unbekannte Felder bleiben */
+function kopfNormal(roh) {
+  const k = istObjekt(roh) ? { ...roh } : {};
+  for (const f of ['zeigen', 'titel', 'uhr', 'sekunden', 'datum', 'wochentag', 'wlan']) k[f] = hat(k, f) ? !!k[f] : KOPF_STANDARD[f];
+  for (const f of ['temperatur', 'text']) k[f] = Math.max(0, ganz(k[f], 0));
+  return k;
+}
+const kopfZeigen = () => !(zustand.kopf && zustand.kopf.zeigen === false);
+
+/** Alte Energie-Balken (optionen.energie) in optionen.diagramm umwandeln (schnittstelle-kacheln-3.md 1) */
+function balkenUmwandeln(k) {
+  const o = k.optionen;
+  if (k.typ !== 'balken' || !o.energie || o.diagramm) return;
+  const quellen = (o.energie.quellen || []).filter((q) => q.variable > 0).slice(0, MAX_REIHEN);
+  o.diagramm = diagrammNormal({
+    zeitraum: 'heute', gestapelt: o.energie.ansicht !== 'einfach', legende: true,
+    reihen: quellen.map((q) => ({
+      variable: q.variable, farbe: q.farbe,
+      name: q.name || (ROLLEN[q.rolle] ? ROLLEN[q.rolle].name.split(' (')[0] : q.rolle),
+      art: q.art === 'zaehler' ? 'zaehler' : 'wert',
+    })),
+  });
+  delete o.energie;
+}
 
 /** Feld „optionen“ (schnittstelle-kacheln-2.md 2) vervollständigen; unbekannte Felder bleiben */
 function optionenNormal(roh) {
@@ -371,15 +443,22 @@ function optionenNormal(roh) {
     const kal = istObjekt(o.kalender) ? o.kalender : {};
     o.kalender = { ...kal, instanz: ganz(kal.instanz, 0), tage: grenze(ganz(kal.tage, 7), 1, 31), max: grenze(ganz(kal.max, 6), 1, 20) };
   }
+  if (hat(o, 'diagramm')) o.diagramm = diagrammNormal(o.diagramm);
+  if (hat(o, 'kamera')) o.kamera = kameraNormal(o.kamera);
   return o;
 }
 
-/** Leere Teile von „optionen“ weglassen (beim Speichern) */
+/** Leere Teile von „optionen“ weglassen (beim Speichern); Diagramm: unbelegte Reihen am Ende weg */
 function optionenSauber(o) {
   const r = { ...(o || {}) };
   if (!r.zeile2) delete r.zeile2;
   if (!r.zustaende || !r.zustaende.length) delete r.zustaende;
   if (!r.trend || !r.trend.stunden) delete r.trend;
+  if (r.diagramm) {
+    const reihen = r.diagramm.reihen.slice();
+    while (reihen.length && !(reihen[reihen.length - 1].variable > 0)) reihen.pop();
+    r.diagramm = { ...r.diagramm, reihen };
+  }
   return r;
 }
 
@@ -398,7 +477,18 @@ function kachelNormal(roh) {
   k.min = zahl(k.min, 0);
   k.max = zahl(k.max, 100);
   k.optionen = optionenNormal(k.optionen);
+  balkenUmwandeln(k);
+  typOptionen(k);
   return k;
+}
+
+/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera) */
+function typOptionen(k) {
+  const o = k.optionen;
+  if (k.typ === 'energie' && !o.energie) o.energie = energieStandard('energie');
+  if (DIAGRAMM.has(k.typ) && !o.diagramm) o.diagramm = diagrammStandard();
+  if (k.typ === 'kalender' && !o.kalender) o.kalender = kalenderStandard();
+  if (k.typ === 'kamera' && !o.kamera) o.kamera = kameraStandard();
 }
 
 /** Mindestgröße unterschritten? → {b, h} der Mindestgröße, sonst null */
@@ -421,6 +511,7 @@ function layoutDaten() {
   return {
     seiten: zustand.seiten.map((s) => ({ ...s })),
     kacheln: zustand.kacheln.map(({ _uid, ...k }) => ({ ...k, optionen: optionenSauber(k.optionen) })),
+    kopf: { ...zustand.kopf },
   };
 }
 const layoutJson = () => JSON.stringify(layoutDaten());
@@ -491,7 +582,15 @@ function waehle(uid) {
   ui.auswahl = uid;
   const k = gewaehlt();
   if (k && zustand.seiten[k.seite]) ui.seite = k.seite;
-  if (uid) ui.leer = null;
+  if (uid) { ui.leer = null; ui.kopfEinst = false; }
+  zeichne(['vorschau', 'einst']);
+}
+
+/** Einstellungsfeld „Kopfzeile“ öffnen (Klick auf eine Kopfzeile oder Seitenmenü) */
+function kopfEinstOeffnen(seite) {
+  ui.kopfEinst = true;
+  ui.auswahl = null; ui.leer = null; ui.einstOffen = true;
+  if (zustand.seiten[seite]) ui.seite = seite;
   zeichne(['vorschau', 'einst']);
 }
 
@@ -528,7 +627,6 @@ function renderKopf() {
 }
 
 // ================================================================ Vorschau (wie Display)
-const uhrzeit = () => new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
 function wertFuer(k) {
   return k.variable > 0 && hat(werte, k.variable) ? werte[k.variable] : null;
@@ -635,36 +733,141 @@ function trendSvg(p, breite, hoehe, farbe) {
     sv('polyline', { points: pts, fill: 'none', stroke: farbe, 'stroke-opacity': 0.6, 'stroke-width': 3, 'stroke-linejoin': 'round' }));
 }
 
+/** Energie-Beispiel nur mit Feldern der belegten Rollen (schnittstelle-kacheln-3.md 2), Rechnung wie Modul */
+function energieBeispiel(e) {
+  const belegt = new Set((e.quellen || []).filter((q) => q.variable > 0).map((q) => q.rolle));
+  const ist = (...r) => r.some((x) => belegt.has(x));
+  const p = { v: 1 };
+  const z = (f) => p[f] || 0;
+  if (e.modus === 'tag') {
+    const B = { pv: 23400, bezug: 8200, einsp: 15100, laden: 3100, entl: 2400, haus: 14800, gas: 12300, wasser: 412 };
+    const R = { pv: ['pv'], bezug: ['netz', 'netz_bezug'], einsp: ['netz', 'netz_einsp'], laden: ['akku', 'akku_laden'],
+      entl: ['akku', 'akku_entladen'], haus: ['haus'], gas: ['gas'], wasser: ['wasser'] };
+    for (const [f, r] of Object.entries(R)) if (ist(...r)) p[f] = B[f];
+    if (p.haus === undefined && (hat(p, 'pv') || hat(p, 'bezug'))) p.haus = Math.max(0, z('bezug') + z('pv') + z('entl') - z('einsp') - z('laden'));
+    const direkt = Math.max(0, z('pv') - z('einsp') - z('laden'));
+    p.r = [z('bezug'), direkt, z('entl')];
+    if (p.haus) p.co2 = Math.min(100, Math.round((direkt + z('entl')) / p.haus * 100));
+    return p;
+  }
+  const B = { pv: 4210, netz: -1520, akku: -800, soc: 64, haus: 1890, gas: 1800, wasser: 120 };
+  const R = { pv: 'pv', netz: 'netz', akku: 'akku', soc: 'akku_soc', haus: 'haus', gas: 'gas', wasser: 'wasser' };
+  for (const [f, r] of Object.entries(R)) if (ist(r)) p[f] = B[f];
+  if (p.haus === undefined && (hat(p, 'pv') || hat(p, 'netz') || hat(p, 'akku'))) p.haus = Math.max(0, z('netz') + z('pv') + z('akku'));
+  const direkt = Math.max(0, z('pv') - Math.max(0, -z('netz')) - Math.max(0, -z('akku')));
+  p.r = [Math.max(0, z('netz')), direkt, Math.max(0, z('akku'))];
+  if (p.haus) p.co2 = Math.min(100, Math.round((direkt + Math.max(0, z('akku'))) / p.haus * 100));
+  return p;
+}
+
+// ---------------------------------------------------------------- Diagramme (balken / linie)
+/** Raster (Anzahl, Intervall s) nach Typ und Zeitraum (3.2) */
+function diagrammRaster(typ, zeitraum) {
+  const r = (DIAGRAMM_RASTER[zeitraum] || DIAGRAMM_RASTER['24h'])[typ === 'linie' ? 'linie' : 'balken'];
+  return { n: r[0], dt: r[1] };
+}
+/** Belegte Reihen mit Index (für Standardfarbe) und aufgelöster Farbe */
+function belegteReihen(k) {
+  const d = (k.optionen && k.optionen.diagramm) || {};
+  return (d.reihen || []).map((r, i) => ({ ...r, i, fb: r.farbe >= 0 ? r.farbe : REIHE_FARBEN[i % REIHE_FARBEN.length] }))
+    .filter((r) => r.variable > 0);
+}
+/** „Schöne“ Achse mit 3–5 Beschriftungen; letzte mit Einheit */
+function schoeneAchse(mn, mx, e) {
+  if (!Number.isFinite(mn) || !Number.isFinite(mx)) { mn = 0; mx = 1; }
+  if (mx - mn < 1e-9) { mx = mn + (Math.abs(mn) > 1 ? Math.abs(mn) * 0.2 : 1); }
+  const roh = (mx - mn) / 4;
+  const p10 = 10 ** Math.floor(Math.log10(roh));
+  const schritt = [1, 2, 2.5, 5, 10].map((x) => x * p10).find((s) => s >= roh - 1e-12);
+  const a = Math.floor(mn / schritt + 1e-9) * schritt, b = Math.ceil(mx / schritt - 1e-9) * schritt;
+  const st = Math.min(3, (String(+schritt.toPrecision(3)).split('.')[1] || '').length);
+  const txt = [];
+  for (let v = a; v <= b + schritt / 2; v += schritt) txt.push(dez(Math.abs(v) < 1e-9 ? 0 : v, st));
+  if (e && txt.length) txt[txt.length - 1] += ' ' + e;
+  return { min: a, max: b, txt };
+}
+const pseudo = (s) => { const x = Math.sin(s * 12.9898) * 43758.5453; return x - Math.floor(x); };
+/** Einheit aus dem formatierten Wert („21,5 °C“ → „°C“) */
+function einheitAusWert(o) {
+  const m = String(o && o.wert != null ? o.wert : '').match(/^-?[\d.,]+\s*(\S.*)$/);
+  return m ? m[1] : '';
+}
+
+/** Beispielpaket wie MQTT diagramm/<id> (3.3), nur für belegte Reihen */
+function diagrammBeispiel(k) {
+  const d = (k.optionen && k.optionen.diagramm) || diagrammStandard();
+  const { n, dt } = diagrammRaster(k.typ, d.zeitraum);
+  const jetzt = Date.now() / 1000;
+  let t0, ji;
+  if (d.zeitraum === 'heute') {
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    t0 = t.getTime() / 1000;
+    ji = grenze(Math.floor((jetzt - t0) / dt), 0, n - 1);
+  } else if (dt >= 86400) {
+    const t = new Date(); t.setHours(0, 0, 0, 0); t.setDate(t.getDate() - (n - 1));
+    t0 = t.getTime() / 1000; ji = n - 1;
+  } else {
+    t0 = Math.floor(jetzt / dt) * dt - (n - 1) * dt; ji = n - 1;
+  }
+  const g = (x, m, b) => Math.exp(-((x - m) ** 2) / b);
+  const reihen = belegteReihen(k);
+  const p = { v: 1, t0: Math.round(t0), dt, n, jetzt: ji, r: [], lg: [] };
+  reihen.forEach((rh, j) => {
+    const o = bibIndex.get(rh.variable) || {};
+    const wv = werte[rh.variable] || {};
+    const basis = Number.isFinite(Number(wv.zahl)) && wv.zahl !== null ? Number(wv.zahl) : 20;
+    const zaehler = rh.art === 'zaehler';
+    const e = zaehler ? (/~Electricity/i.test(o.profil || '') || !o.profil ? 'kWh' : einheitAusWert(o)) : einheitAusWert(o);
+    const w = [];
+    for (let s = 0; s <= ji; s++) {
+      const dz = new Date((t0 + s * dt) * 1000);
+      const std = dz.getHours() + dz.getMinutes() / 60 + dt / 7200;
+      let v;
+      if (zaehler) {
+        const kw = j % 2 === 0 ? Math.max(0, Math.sin(Math.PI * (std - 6) / 14)) * 3.2 * (std >= 6 && std <= 20 ? 1 : 0)
+          : 0.3 + 0.9 * g(std, 7, 2) + 0.7 * g(std, 12.5, 3) + 1.4 * g(std, 19, 4);
+        v = dt >= 86400 ? (j % 2 === 0 ? 17 : 12) * (0.6 + 0.8 * pseudo(s + j * 31)) : kw * dt / 3600 * (0.85 + 0.3 * pseudo(s + j * 7));
+      } else {
+        const amp = Math.max(Math.abs(basis) * 0.08, 1.5);
+        v = basis + amp * Math.sin(2 * Math.PI * (std - 15) / 24) + (pseudo(s + j * 17) - 0.5) * amp * (dt >= 7200 ? 1.2 : 0.3);
+      }
+      w.push(Math.round(v * 1000) / 1000);
+    }
+    p.r.push({ w, e });
+    const name = rh.name || o.name || `Reihe ${rh.i + 1}`;
+    const summe = w.reduce((a, b) => a + b, 0);
+    p.lg.push(zaehler ? `${name} ${dez(summe, summe < 100 ? 1 : 0)} ${e}`.trim() : `${name} ${wv.wert != null && wv.wert !== '' ? wv.wert : dez(w[w.length - 1] || 0, 1) + (e ? ' ' + e : '')}`);
+  });
+  p.y = diagrammAchse(k, p);
+  return p;
+}
+
+/** Achse aus den Werten (Rückfall, wenn das Paket keine „y“ hat) */
+function diagrammAchse(k, p) {
+  const d = (k.optionen && k.optionen.diagramm) || {};
+  const reihen = (p.r || []).map((r) => (Array.isArray(r.w) ? r.w : []));
+  let mn = Infinity, mx = -Infinity;
+  const stapel = k.typ === 'balken' && d.gestapelt;
+  for (let s = 0; s < (p.n || 0); s++) {
+    let summe = 0;
+    for (const w of reihen) {
+      const v = w[s];
+      if (v === null || v === undefined || !Number.isFinite(Number(v))) continue;
+      if (stapel) summe += Math.max(0, v); else { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+    }
+    if (stapel) mx = Math.max(mx, summe);
+  }
+  if (k.typ === 'balken' || stapel) mn = Math.min(0, Number.isFinite(mn) ? mn : 0);
+  const e = ((p.r || [])[0] || {}).e || '';
+  return schoeneAchse(mn, mx, e);
+}
+
 /** Beispielpaket (wenn keine Quellen/keine Antwort), Formate wie energie-kacheln.md 2.2 / Vorgabe 4.5 */
 function beispielPaket(k) {
   const e = (k.optionen && k.optionen.energie) || {};
-  if (k.typ === 'energie') {
-    return e.modus === 'tag'
-      ? { v: 1, pv: 23400, bezug: 8200, einsp: 15100, laden: 3100, entl: 2400, haus: 14800, gas: 12300, wasser: 412, co2: 71, r: [8200, 9100, 2400] }
-      : { v: 1, pv: 4210, netz: -1520, akku: -800, soc: 64, haus: 1890, wasser: 120, co2: 87, r: [0, 1890, 0] };
-  }
-  if (k.typ === 'balken') {
-    const n = 24, g = (x, m, b) => Math.exp(-((x - m) ** 2) / b);
-    if (e.ansicht === 'einfach') {
-      const gas = !(e.quellen || []).some((q) => q.rolle === 'wasser' && q.variable > 0);
-      const w = Array.from({ length: n }, (_, h) => Math.round(gas ? 120 + 700 * g(h, 6.5, 3) + 500 * g(h, 18, 4) : 4 + 60 * g(h, 7, 1.5) + 45 * g(h, 19.5, 2)));
-      return { v: 1, n, w, sum: w.reduce((a, b) => a + b, 0) };
-    }
-    const p = { v: 1, n, bezug: [], pv: [], entl: [], einsp: [], laden: [] };
-    for (let h = 0; h < n; h++) {
-      const haus = 300 + 900 * g(h, 7, 2) + 700 * g(h, 12.5, 3) + 1400 * g(h, 19, 4);
-      const pv = h >= 6 && h <= 20 ? Math.max(0, Math.sin(Math.PI * (h - 6) / 14)) * 3600 : 0;
-      const laden = h >= 9 && h <= 15 ? Math.min(Math.max(0, pv - haus), 1800) : 0;
-      const entl = h >= 19 || h <= 1 ? Math.min(haus, 900) : 0;
-      p.einsp.push(Math.round(Math.max(0, pv - haus - laden)));
-      p.bezug.push(Math.round(Math.max(0, haus - Math.min(pv, haus) - entl)));
-      p.pv.push(Math.round(Math.min(pv, haus)));
-      p.entl.push(Math.round(entl));
-      p.laden.push(Math.round(laden));
-    }
-    p.sum = [...p.bezug, ...p.pv, ...p.entl].reduce((a, b) => a + b, 0);
-    return p;
-  }
+  if (k.typ === 'energie') return energieBeispiel(e);
+  if (DIAGRAMM.has(k.typ)) return diagrammBeispiel(k);
+  if (k.typ === 'kamera') return {};
   // kalender
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);
   const s = (tag, h, m) => Math.floor(t0.getTime() / 1000) + tag * 86400 + h * 3600 + m * 60;
@@ -684,14 +887,17 @@ function beispielPaket(k) {
 function hatQuellen(k) {
   const o = k.optionen || {};
   if (k.typ === 'kalender') return !!(o.kalender && o.kalender.instanz > 0);
+  if (DIAGRAMM.has(k.typ)) return belegteReihen(k).length > 0;
+  if (k.typ === 'kamera') return false;
   return ((o.energie && o.energie.quellen) || []).some((q) => q.variable > 0);
 }
 
-/** Paket für energie/balken/kalender: echte Daten aus api=vorschau, sonst Beispiel */
+/** Paket für energie/balken/linie/kalender: echte Daten aus api=vorschau, sonst Beispiel */
 function vorschauDaten(k) {
   if (!geladen || !hatQuellen(k)) return { paket: beispielPaket(k), beispiel: true, fehler: '' };
   const o = k.optionen || {};
-  const key = JSON.stringify([k.typ, k.typ === 'kalender' ? o.kalender : o.energie]);
+  const key = JSON.stringify([k.typ, k.typ === 'kalender' ? o.kalender : DIAGRAMM.has(k.typ)
+    ? [o.diagramm.zeitraum, o.diagramm.gestapelt, belegteReihen(k).map((r) => [r.variable, r.name, r.art])] : o.energie]);
   let c = vorschauCache.get(key);
   if (!c || (!c.laeuft && Date.now() - c.zeit > VORSCHAU_ALTER)) {
     const alt = c;
@@ -699,6 +905,7 @@ function vorschauDaten(k) {
     vorschauCache.set(key, c);
     if (vorschauCache.size > 80) vorschauCache.delete(vorschauCache.keys().next().value);
     const { _uid, ...body } = k;
+    body.optionen = optionenSauber(body.optionen);
     holeJson('?api=vorschau', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then((d) => {
         if (!d.ok || !istObjekt(d.paket)) throw new Error(d.fehler || 'Keine Vorschau');
@@ -708,7 +915,8 @@ function vorschauDaten(k) {
       .finally(() => { c.laeuft = false; c.zeit = Date.now(); spaeterNeuZeichnen(true); });
   }
   // Rückfall während einer neuen Abfrage nur bei gleicher Darstellung (Typ/Modus/Ansicht)
-  const lk = [k._uid, k.typ, (o.energie && (o.energie.modus || o.energie.ansicht)) || ''].join('|');
+  const lk = [k._uid, k.typ, (o.energie && (o.energie.modus || o.energie.ansicht)) || '',
+    o.diagramm ? o.diagramm.zeitraum + belegteReihen(k).length : ''].join('|');
   if (c.paket) { letztesPaket.set(lk, c.paket); return { paket: c.paket, beispiel: false, fehler: '' }; }
   if (c.laeuft && letztesPaket.has(lk)) return { paket: letztesPaket.get(lk), beispiel: false, fehler: '' };
   return { paket: beispielPaket(k), beispiel: true, fehler: c.laeuft ? '' : c.fehler };
@@ -827,65 +1035,178 @@ function energieInhalt(k, p, B, H, f, tf) {
     }
   }
   const rechts = e.umschalten ? el('span', { class: 'dv-modus', text: tag ? 'heute' : 'jetzt' }) : null;
-  return [s, titelZeile(k, f, rechts)];
+  const leer = !kn.length && !hat_('haus') ? hinweisElement('Variablen zuordnen', f) : null;
+  return [s, titelZeile(k, f, rechts), leer];
 }
 
-/** balken: 24 Stunden, gestapelt (oben Bezug/PV/Entladen, unten Einspeisung/Laden) oder einfach; Plakette mit Tagessumme */
-function balkenInhalt(k, p, B, H, f, tf) {
-  const e = (k.optionen && k.optionen.energie) || {};
-  const einfach = e.ansicht === 'einfach';
-  const th = Math.round(titelPx(f) * ZEILE_TEXT) + 14;
+/** Editor-Hinweis mitten in einer Spezialkachel (z. B. „Variablen zuordnen“) */
+function hinweisElement(text, f, symbol) {
+  return el('div', { class: 'dv-hinweis', style: { fontSize: grenze(Math.round(f.wert * 0.6), 13, 26) + 'px' } },
+    symbol ? el('div', { class: 'dv-sym', text: glyphe(symbolCode(symbol)), style: { fontSize: Math.round(f.sym * 0.8) + 'px' } }) : null,
+    el('div', { text }));
+}
+
+/** balken / linie (schnittstelle-kacheln-3.md 3.3): Achse links (y.txt), Zeitachse unten, Legende oben */
+function diagrammInhalt(k, p, B, H, f, tf) {
+  const d = (k.optionen && k.optionen.diagramm) || diagrammStandard();
+  const reihen = belegteReihen(k);
+  const titel = titelZeile(k, f);
+  if (!reihen.length) return [titel, hinweisElement('Variablen zuordnen', f, k.typ === 'linie' ? 'chart-line' : 'chart-column')];
   const apx = grenze(Math.round(f.wert * 0.5), 11, 20);
-  const x0 = 16, x1 = B - 16, y0 = th + 4, y1 = H - 12 - Math.round(apx * 1.2);
-  const n = grenze(ganz(p.n, 24), 0, 24);
-  const reihe = (a) => (Array.isArray(a) ? a.map((v) => Math.max(0, zahl(v, 0))) : null);
-  let oben = [], unten = [], plakette = '', pfarbe = FARBE_AKTIV;
-  if (einfach) {
-    const wasser = ((e.quellen || []).find((q) => q.variable > 0) || {}).rolle === 'wasser';
-    const fb = rollenFarbe(k, [wasser ? 'wasser' : 'gas']);
-    if (reihe(p.w)) oben.push([reihe(p.w), fb]);
-    plakette = p.sum != null ? fmtLiter(zahl(p.sum, 0), !wasser) : '';
-    pfarbe = fb;
-  } else {
-    for (const [feld, rollen] of [['bezug', ['netz_bezug', 'netz']], ['pv', ['pv']], ['entl', ['akku_entladen', 'akku']]]) {
-      if (reihe(p[feld])) oben.push([reihe(p[feld]), rollenFarbe(k, rollen)]);
-    }
-    for (const [feld, rollen] of [['einsp', ['netz_einsp']], ['laden', ['akku_laden']]]) {
-      if (reihe(p[feld])) unten.push([reihe(p[feld]), rollenFarbe(k, rollen)]);
-    }
-    plakette = p.sum != null ? fmtWh(zahl(p.sum, 0)) : '';
-    pfarbe = rollenFarbe(k, ['pv']);
+  const n = grenze(ganz(p.n, 0), 0, 400), dt = Math.max(60, ganz(p.dt, 3600)), t0 = ganz(p.t0, 0);
+  const daten = (Array.isArray(p.r) ? p.r : []).slice(0, reihen.length)
+    .map((r) => (Array.isArray(r && r.w) ? r.w.map((v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v))) : []));
+  const y = istObjekt(p.y) && Array.isArray(p.y.txt) && Number.isFinite(Number(p.y.min)) && Number.isFinite(Number(p.y.max)) && Number(p.y.max) > Number(p.y.min)
+    ? { min: Number(p.y.min), max: Number(p.y.max), txt: p.y.txt.map(String) } : diagrammAchse(k, p);
+  // Kopf: Titel, darunter Legende
+  let oben = 8;
+  if (titel) oben += Math.round(titelPx(f) * ZEILE_TEXT) + 4;
+  let legende = null;
+  if (d.legende) {
+    const lpx = grenze(Math.round(f.wert * 0.55), 12, 22);
+    const texte = Array.isArray(p.lg) ? p.lg.map(String) : [];
+    legende = el('div', { class: 'dv-legende', style: { top: oben + 'px', fontSize: lpx + 'px' } },
+      reihen.map((r, j) => el('span', { class: 'dv-leg' },
+        el('span', { class: 'dv-leg-punkt', style: { background: hex(r.fb) } }),
+        el('span', { class: 'dv-leg-text', text: texte[j] || r.name || (bibIndex.get(r.variable) || {}).name || `Reihe ${r.i + 1}` }))));
+    oben += Math.round(lpx * ZEILE_TEXT) + 4;
   }
-  const summe = (liste, h) => liste.reduce((a, [r]) => a + (r[h] || 0), 0);
-  let maxO = 0, maxU = 0;
-  for (let h = 0; h < 24; h++) { maxO = Math.max(maxO, summe(oben, h)); maxU = Math.max(maxU, summe(unten, h)); }
-  const beide = maxO > 0 && maxU > 0;
-  const m = beide ? Math.max(maxO, maxU) : Math.max(maxO, maxU, 1);
-  const null_ = beide ? (y0 + y1) / 2 : (maxU > 0 ? y0 : y1);
-  const skala = (beide ? (y1 - y0) / 2 : (y1 - y0)) / m;
-  const slot = (x1 - x0) / 24, luecke = Math.max(1, Math.min(4, slot * 0.2)), bw = slot - luecke;
+  const achseB = Math.max(...y.txt.map((t) => textBreite(t, apx)), 10);
+  const x0 = 14 + achseB + 6, x1 = B - 16;
+  const yo = oben + Math.round(apx * 0.6), yu = H - 12 - Math.round(apx * ZEILE_TEXT);
   const s = sv('svg', { class: 'dv-balken', width: B, height: H, viewBox: `0 0 ${B} ${H}` });
-  for (let h = 0; h < Math.min(n, 24); h++) {
-    const x = x0 + h * slot + luecke / 2, deck = h === n - 1 ? 1 : 0.85;
-    let y = null_;
-    for (const [r, fb] of oben) {
-      const hh = (r[h] || 0) * skala;
-      if (hh > 0.3) s.append(sv('rect', { x, y: y - hh, width: bw, height: hh, fill: hex(fb), 'fill-opacity': deck }));
-      y -= hh;
+  if (yu - yo < 8 || x1 - x0 < 8 || !n) return [s, titel, legende];
+  const yPos = (v) => yu - (grenze(v, y.min, y.max) - y.min) / (y.max - y.min) * (yu - yo);
+  // Achse links mit Hilfslinien
+  const m = y.txt.length;
+  y.txt.forEach((t, i) => {
+    const yy = m > 1 ? yu - i / (m - 1) * (yu - yo) : yu;
+    s.append(sv('line', { x1: x0, y1: yy, x2: x1, y2: yy, stroke: tf, 'stroke-opacity': i === 0 ? 0.35 : 0.12, 'stroke-width': i === 0 ? 1.5 : 1 }));
+    s.append(sv('text', { x: x0 - 6, y: yy, 'text-anchor': 'end', 'dominant-baseline': 'central', 'font-size': apx, fill: tf, 'fill-opacity': 0.6 }, t));
+  });
+  const slot = (x1 - x0) / n;
+  const jetzt = p.jetzt == null ? n - 1 : ganz(p.jetzt, n - 1);
+  if (k.typ === 'balken') {
+    const luecke = Math.max(1, Math.min(4, slot * 0.2));
+    const stapel = !!d.gestapelt;
+    const bw = stapel ? slot - luecke : (slot - luecke) / Math.max(1, daten.length);
+    const null_ = yPos(Math.max(y.min, Math.min(0, y.max)));
+    for (let i = 0; i < n; i++) {
+      const deck = i === jetzt ? 1 : 0.85;
+      let summe = 0;
+      daten.forEach((w, j) => {
+        const v = w[i];
+        if (v === null || v === undefined) return;
+        const x = x0 + i * slot + luecke / 2 + (stapel ? 0 : j * bw);
+        if (stapel) {
+          const unten = yPos(summe), oben_ = yPos(summe + Math.max(0, v));
+          summe += Math.max(0, v);
+          if (unten - oben_ > 0.3) s.append(sv('rect', { x, y: oben_, width: bw, height: unten - oben_, fill: hex(reihen[j].fb), 'fill-opacity': deck }));
+        } else {
+          const yv = yPos(v);
+          const top = Math.min(yv, null_), hh = Math.abs(null_ - yv);
+          if (hh > 0.3) s.append(sv('rect', { x, y: top, width: Math.max(0.5, bw - (daten.length > 1 ? 0.5 : 0)), height: hh, fill: hex(reihen[j].fb), 'fill-opacity': deck }));
+        }
+      });
     }
-    y = null_;
-    for (const [r, fb] of unten) {
-      const hh = (r[h] || 0) * skala;
-      if (hh > 0.3) s.append(sv('rect', { x, y, width: bw, height: hh, fill: hex(fb), 'fill-opacity': deck }));
-      y += hh;
+  } else {
+    daten.forEach((w, j) => {
+      let pts = [];
+      const fertig = () => {
+        if (pts.length > 1) s.append(sv('polyline', { points: pts.join(' '), fill: 'none', stroke: hex(reihen[j].fb), 'stroke-width': 3, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+        else if (pts.length === 1) { const [px, py] = pts[0].split(','); s.append(sv('circle', { cx: px, cy: py, r: 2.5, fill: hex(reihen[j].fb) })); }
+        pts = [];
+      };
+      for (let i = 0; i < n; i++) {
+        const v = w[i];
+        if (v === null || v === undefined) { fertig(); continue; }
+        pts.push(`${(x0 + (i + 0.5) * slot).toFixed(1)},${yPos(v).toFixed(1)}`);
+      }
+      fertig();
+    });
+  }
+  // Zeitachse: 4–6 Marken, HH bzw. TT. bei Tagesraster
+  const spanne = n * dt, tag = spanne > 2 * 86400;
+  const marken = [];
+  if (tag) {
+    const schritt = [1, 2, 3, 5, 7, 10, 15].find((x) => spanne / 86400 / x <= 6) || 15;
+    const start = new Date(t0 * 1000); start.setHours(0, 0, 0, 0);
+    for (let i = 0, dz = new Date(start); i < 400; i++, dz.setDate(dz.getDate() + 1)) {
+      const ts = dz.getTime() / 1000;
+      if (ts >= t0 + spanne) break;
+      if (ts < t0 || (i % schritt)) continue;
+      marken.push([ts + (dt >= 86400 ? dt / 2 : 0), String(dz.getDate()).padStart(2, '0') + '.']);
+    }
+  } else {
+    const schritt = [1, 2, 3, 4, 6, 8, 12].find((x) => spanne / 3600 / x <= 6) || 12;
+    const dz = new Date(t0 * 1000); dz.setMinutes(0, 0, 0);
+    for (let i = 0; i < 200; i++, dz.setHours(dz.getHours() + 1)) {
+      const ts = dz.getTime() / 1000;
+      if (ts >= t0 + spanne) break;
+      if (ts < t0 || dz.getHours() % schritt) continue;
+      marken.push([ts, String(dz.getHours()).padStart(2, '0')]);
     }
   }
-  s.append(sv('line', { x1: x0, y1: null_, x2: x1, y2: null_, stroke: tf, 'stroke-opacity': 0.35, 'stroke-width': 1.5 }));
-  for (const h of [0, 6, 12, 18]) {
-    s.append(sv('text', { x: x0 + h * slot, y: H - 10, 'font-size': apx, fill: tf, 'fill-opacity': 0.6 }, String(h)));
+  for (const [ts, t] of marken) {
+    const x = x0 + (ts - t0) / dt * slot;
+    const w = textBreite(t, apx);
+    s.append(sv('text', { x: grenze(x, x0 + w / 2, x1 - w / 2), y: H - 10, 'text-anchor': 'middle', 'font-size': apx, fill: tf, 'fill-opacity': 0.6 }, t));
   }
-  const pl = plakette ? el('span', { class: 'dv-plakette', text: plakette, style: { background: hex(pfarbe), color: textFarbe(pfarbe) } }) : null;
-  return [s, titelZeile(k, f, pl)];
+  return [s, titel, legende];
+}
+
+// ---------------------------------------------------------------- Kamera (schnittstelle-kacheln-3.md 5)
+const kameraBilder = new Map();   // Schlüssel → {img, zeit, fehler, intervall, laedt}
+
+/** Gespeicherter Index der Kamerakachel (Bildabruf über den WebHook erst nach dem Speichern), sonst -1 */
+function kameraIndex(k) {
+  const i = zustand.kacheln.indexOf(k);
+  const g = gespeicherteKacheln[i];
+  if (i < 0 || !g || g.typ !== 'kamera') return -1;
+  const a = (k.optionen && k.optionen.kamera) || {}, b = (g.optionen && g.optionen.kamera) || {};
+  return a.url && a.url === b.url && a.benutzer === b.benutzer && a.passwort === b.passwort ? i : -1;
+}
+
+function kameraInhalt(k, B, H, f) {
+  const c = (k.optionen && k.optionen.kamera) || {};
+  const titel = titelZeile(k, f);
+  if (!c.url) return [hinweisElement('Kamera-Adresse eintragen', f, 'camera'), titel];
+  const idx = kameraIndex(k);
+  if (idx < 0) return [hinweisElement('Erst speichern – dann Kamerabild', f, 'camera'), titel];
+  const b = Math.round(B), h = Math.round(H);
+  const key = `${idx}|${b}|${h}|${c.url}`;
+  let e = kameraBilder.get(key);
+  if (!e) {
+    const img = el('img', { class: 'dv-kamera', alt: '', draggable: 'false' });
+    e = { img, zeit: 0, fehler: '', laedt: false, idx, b, h };
+    img.addEventListener('load', () => { e.laedt = false; e.fehler = ''; e.img.classList.remove('fehler'); kameraStatus(e); });
+    img.addEventListener('error', () => { e.laedt = false; e.fehler = 'kein Bild'; e.img.classList.add('fehler'); kameraStatus(e); });
+    kameraBilder.set(key, e);
+    if (kameraBilder.size > 40) kameraBilder.delete(kameraBilder.keys().next().value);
+  }
+  e.intervall = grenze(ganz(c.intervall, 10), 2, 300);
+  e.status = el('div', { class: 'dv-kamera-status', hidden: !e.fehler },
+    el('span', { class: 'dv-sym', text: glyphe(symbolCode('camera')), style: { fontSize: Math.round(f.sym * 0.7) + 'px' } }),
+    el('span', { text: e.fehler || 'kein Bild', style: { fontSize: grenze(Math.round(f.wert * 0.6), 13, 26) + 'px' } }));
+  if (!e.zeit) kameraLaden(e);
+  return [e.img, e.status, titel];
+}
+function kameraStatus(e) { if (e.status) e.status.hidden = !e.fehler; }
+function kameraLaden(e) {
+  e.zeit = Date.now();
+  e.laedt = true;
+  e.img.src = `${API}?kamera=${e.idx}&b=${e.b}&h=${e.h}&t=${e.zeit}`;
+}
+/** Bilder im Intervall nachladen – nur sichtbare (im Seitenbereich, Fenster sichtbar) */
+function kamerasAktualisieren() {
+  if (document.hidden || !kameraBilder.size) return;
+  const bereich = $('#seitenBereich').getBoundingClientRect();
+  for (const e of kameraBilder.values()) {
+    if (e.laedt || !e.img.isConnected || Date.now() - e.zeit < e.intervall * 1000) continue;
+    const r = e.img.getBoundingClientRect();
+    if (r.right < bereich.left || r.left > bereich.right || r.bottom < bereich.top || r.top > bereich.bottom) continue;
+    kameraLaden(e);
+  }
 }
 
 /** kalender: 1 × 1 nächster Termin, größer Liste mit Tagesüberschriften (Vorgabe 5) */
@@ -933,19 +1254,24 @@ function kalenderInhalt(k, p, B, H, f) {
   return [box];
 }
 
-/** energie / balken / kalender */
+/** energie / balken / linie / kalender / kamera */
 function spezialElement(k, breite, hoehe, f) {
   const bg = k.farbe >= 0 ? k.farbe : FARBE_KACHEL;
   const tf = textFarbe(bg);
-  const e = el('div', { class: 'dv-kachel dv-spezial', style: {
+  const e = el('div', { class: 'dv-kachel dv-spezial' + (k.typ === 'kamera' ? ' dv-kamera-kachel' : ''), style: {
     width: breite + 'px', height: hoehe + 'px', background: hex(bg), color: tf,
   } });
+  if (k.typ === 'kamera') {
+    e.append(...kameraInhalt(k, breite, hoehe, f).filter(Boolean));
+    return e;
+  }
   const d = vorschauDaten(k);
   const p = istObjekt(d.paket) ? d.paket : {};
   const inhalt = k.typ === 'energie' ? energieInhalt(k, p, breite, hoehe, f, tf)
-    : k.typ === 'balken' ? balkenInhalt(k, p, breite, hoehe, f, tf) : kalenderInhalt(k, p, breite, hoehe, f);
+    : DIAGRAMM.has(k.typ) ? diagrammInhalt(k, p, breite, hoehe, f, tf) : kalenderInhalt(k, p, breite, hoehe, f);
   e.append(...inhalt.filter(Boolean));
-  if (d.beispiel) e.append(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: d.fehler || 'Beispieldaten (keine Quelle zugeordnet)' }));
+  const belegt = k.typ === 'kalender' || hatQuellen(k);
+  if (d.beispiel && belegt) e.append(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: d.fehler || 'Beispieldaten (keine Antwort von Symcon)' }));
   return e;
 }
 
@@ -985,16 +1311,41 @@ function kachelElement(k, breite, hoehe, f, wert) {
   return e;
 }
 
+/** Text der Uhr in der Kopfzeile nach den Kopf-Einstellungen (Wochentag, Datum, Uhrzeit) */
+function kopfZeitText(kopf) {
+  const d = new Date();
+  const teile = [];
+  if (kopf.wochentag) teile.push(['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][d.getDay()]);
+  if (kopf.datum) teile.push(String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.');
+  if (kopf.uhr) teile.push(d.toLocaleTimeString('de-DE', kopf.sekunden ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' }));
+  return teile.join(' ');
+}
+
+/** Wert einer Kopf-Variable (formatiert) oder '--' */
+function kopfWert(id) {
+  return id > 0 && hat(werte, id) && werte[id].wert != null && werte[id].wert !== '' ? String(werte[id].wert) : '--';
+}
+
 function kopfElement(i) {
+  const kopf = zustand.kopf || KOPF_STANDARD;
+  const gewaehlt_ = ui.kopfEinst ? ' gewaehlt' : '';
+  if (kopf.zeigen === false) {
+    // Editor-Marke im oberen Rand (auf dem Display: 3 s Halten oben öffnet die Einrichtung)
+    return el('div', { class: 'dv-kopf-aus' + gewaehlt_, title: 'Kopfzeile ausgeblendet – klicken zum Einstellen', text: 'Kopfzeile aus' });
+  }
   const s = zustand.seiten[i];
   const n = zustand.seiten.length;
-  const titel = n > 1 ? `${s.name}  ${i + 1}/${n}` : s.name;
+  const titel = !kopf.titel ? '' : n > 1 ? `${s.name}  ${i + 1}/${n}` : s.name;
   const info = el('div', { class: 'dv-kopf-info' });
   const tc = symbolCode('temperature-half') || 0xf2c9;
-  if (kopfTemp) info.append(el('span', { text: glyphe(tc) + ' ' + kopfTemp }));
-  info.append(el('span', { class: 'dv-zeit', text: uhrzeit() }));
-  info.append(el('span', { class: 'dv-sym', text: glyphe(0xf1eb) }));
-  return el('div', { class: 'dv-kopf' }, el('div', { class: 'dv-kopf-titel', text: titel }), info);
+  if (kopf.temperatur > 0) info.append(el('span', { text: glyphe(tc) + ' ' + kopfWert(kopf.temperatur) }));
+  else if (kopfTemp) info.append(el('span', { text: glyphe(tc) + ' ' + kopfTemp }));
+  if (kopf.text > 0) info.append(el('span', { class: 'dv-kopf-text', text: kopfWert(kopf.text) }));
+  const zeit = kopfZeitText(kopf);
+  if (zeit) info.append(el('span', { class: 'dv-zeit', text: zeit }));
+  if (kopf.wlan) info.append(el('span', { class: 'dv-sym', text: glyphe(0xf1eb) }));
+  return el('div', { class: 'dv-kopf' + gewaehlt_, title: 'Kopfzeile (gilt für alle Seiten) – klicken zum Einstellen' },
+    el('div', { class: 'dv-kopf-titel', text: titel }), info);
 }
 
 /** Inhalt des Display-Elements einer Seite aufbauen */
@@ -1176,7 +1527,8 @@ function seitenMenue(i, knopf) {
   const n = zustand.seiten.length;
   const punkt = (text, fn, aus) => el('button', { text, disabled: !!aus, onclick: () => { menueSchliessen(); fn(); } });
   const m = el('div', { class: 'menue' },
-    punkt('Seiteneinstellungen', () => { ui.seite = i; ui.auswahl = null; ui.einstOffen = true; zeichne(['vorschau', 'einst']); }),
+    punkt('Seiteneinstellungen', () => { ui.seite = i; ui.auswahl = null; ui.kopfEinst = false; ui.einstOffen = true; zeichne(['vorschau', 'einst']); }),
+    punkt('Kopfzeile (alle Seiten)', () => kopfEinstOeffnen(i)),
     punkt('Nach links verschieben', () => seiteVerschieben(i, -1), i === 0),
     punkt('Nach rechts verschieben', () => seiteVerschieben(i, 1), i === n - 1),
     punkt('Seite löschen', () => seiteLoeschen(i), n <= 1),
@@ -1284,21 +1636,22 @@ const VORLAGEN = [
       { op: '>=', wert: '25', text: '{wert} – warm', farbe: 0xe74c3c, symbol: 'temperature-full' },
       { op: '<', wert: '18', text: '{wert} – kalt', farbe: 0x3498db, symbol: 'temperature-low' },
       { op: '*', wert: '', text: '', farbe: -1, symbol: '' }] } }) },
-  { name: 'Trend-Kachel', info: 'Wert mit Verlaufslinie', symbol: 'chart-line',
-    kachel: () => ({ typ: 'anzeige', text: 'Trend', symbol: 'chart-line', b: 2, optionen: { trend: { stunden: 24 } } }) },
   { name: 'Energiefluss', info: 'PV, Netz, Akku, Haus …', symbol: 'bolt',
     kachel: () => ({ typ: 'energie', text: 'Energie', b: 2, h: 2, optionen: { energie: energieStandard('energie') } }) },
-  { name: 'Stundenbalken Strom', info: 'Bezug, PV, Akku je Stunde', symbol: 'chart-column',
-    kachel: () => ({ typ: 'balken', text: 'Strom heute', b: 2, optionen: { energie: energieStandard('balken') } }) },
-  { name: 'Balken Gas/Wasser', info: 'eine Quelle je Stunde', symbol: 'fire-flame-simple',
-    kachel: () => ({ typ: 'balken', text: 'Gas heute', b: 2, optionen: { energie: { ansicht: 'einfach', quellen: [] } } }) },
+  { name: 'Balkendiagramm', info: 'bis 4 Variablen, Zeitraum, Legende', symbol: 'chart-column',
+    kachel: () => ({ typ: 'balken', text: 'Verbrauch', b: 2, optionen: { diagramm: diagrammStandard() } }) },
+  { name: 'Liniendiagramm', info: 'bis 4 Variablen, Zeitraum, Legende', symbol: 'chart-line',
+    kachel: () => ({ typ: 'linie', text: 'Verlauf', b: 2, optionen: { diagramm: diagrammStandard() } }) },
   { name: 'Kalender', info: 'Termine einer Kalender-Instanz', symbol: 'calendar-days',
     kachel: () => ({ typ: 'kalender', text: 'Termine', symbol: 'calendar-days', b: 2, optionen: { kalender: kalenderStandard() } }) },
+  { name: 'Kamera', info: 'Standbild, Antippen = Vollbild', symbol: 'camera',
+    kachel: () => ({ typ: 'kamera', text: '', symbol: 'camera', b: 2, optionen: { kamera: kameraStandard() } }) },
 ];
 
 function vorlageKachel(v) {
   const k = Object.assign(neueKachel(), v.kachel());
   k.optionen = optionenNormal(k.optionen);
+  typOptionen(k);
   return k;
 }
 
@@ -1561,11 +1914,17 @@ function seitenEreignisse() {
       if (k) zugStart(e, { art: 'kachel', kachel: k });
       return;
     }
+    const kopf = e.target.closest('.dv-kopf, .dv-kopf-aus');
+    if (kopf && rahmen) {
+      kopfEinstOeffnen(Number(rahmen.dataset.seite));
+      return;
+    }
     const leer = e.target.closest('.dv-leer');
     if (leer && rahmen) {
       const s = Number(rahmen.dataset.seite);
       ui.leer = { seite: s, x: Number(leer.dataset.x), y: Number(leer.dataset.y) };
       ui.auswahl = null;
+      ui.kopfEinst = false;
       ui.seite = s;
       zeichne(['vorschau', 'einst']);
       if (e.pointerType === 'mouse') setTimeout(() => $('#bibSuche').focus(), 0);
@@ -1574,7 +1933,7 @@ function seitenEreignisse() {
     const karte = e.target.closest('.seite-karte');
     if (karte && (rahmen || e.target === karte)) {
       ui.seite = Number(karte.dataset.seite);
-      ui.auswahl = null; ui.leer = null;
+      ui.auswahl = null; ui.leer = null; ui.kopfEinst = false;
       zeichne(['vorschau', 'einst']);
     }
   });
@@ -1585,8 +1944,11 @@ function platziertZaehlen() {
   const m = new Map();
   for (const k of zustand.kacheln) {
     const quellen = (k.optionen && k.optionen.energie && k.optionen.energie.quellen) || [];
-    for (const id of [k.variable, k.skript, ...quellen.map((q) => q.variable)]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
+    const reihen = (k.optionen && k.optionen.diagramm && k.optionen.diagramm.reihen) || [];
+    for (const id of [k.variable, k.skript, ...quellen.map((q) => q.variable), ...reihen.map((r) => r.variable)]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
   }
+  const kopf = zustand.kopf || {};
+  for (const id of [kopf.temperatur, kopf.text]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
   return m;
 }
 
@@ -2053,29 +2415,19 @@ function energieAbschnitt(c, k) {
   c.append(el('div', { class: 'einst-abschnitt', text: 'Energie' }));
   const e = k.optionen.energie || energieStandard(k.typ);
   const block = (fn) => aendern(() => { fn(k.optionen.energie = k.optionen.energie || energieStandard(k.typ)); });
-  let gruppen;
-  if (k.typ === 'energie') {
-    c.append(feld('Modus', segment([['leistung', 'Leistung jetzt'], ['tag', 'Tag (Summen)']], e.modus === 'tag' ? 'tag' : 'leistung',
-      (m) => block((x) => { x.modus = m; }))));
-    const ums = el('input', { type: 'checkbox', checked: e.umschalten !== false, onchange: (ev) => block((x) => { x.umschalten = ev.target.checked; }) });
-    const schw = el('input', { type: 'number', min: '1', max: '10000', step: '1', value: String(ganz(e.schwelle_w, 10)), style: { width: '90px' },
-      onchange: (ev) => block((x) => { x.schwelle_w = grenze(ganz(ev.target.value, 10), 1, 10000); }) });
-    c.append(el('div', { class: 'energie-optionen' },
-      el('label', { class: 'schalter-feld' }, ums, 'Antippen wechselt Modus'),
-      el('label', { class: 'schalter-feld', title: 'An das Display senden erst ab dieser Änderung (Standard 10 W)' }, 'Schwelle', schw, 'W')));
-    gruppen = ROLLEN_GRUPPEN.energie;
-  } else {
-    const einfach = e.ansicht === 'einfach';
-    c.append(feld('Ansicht', segment([['strom', 'Strom (gestapelt)'], ['einfach', 'Einfach (Gas/Wasser)']], einfach ? 'einfach' : 'strom',
-      (a) => block((x) => { x.ansicht = a; }))));
-    gruppen = einfach ? ROLLEN_GRUPPEN.einfach : ROLLEN_GRUPPEN.strom;
-    if (einfach && (e.quellen || []).filter((q) => q.variable > 0 && ['gas', 'wasser'].includes(q.rolle)).length > 1) {
-      c.append(el('div', { class: 'feld-warnung', text: '„Einfach“ zeigt genau eine Quelle – bitte nur Gas oder Wasser belegen.' }));
-    }
-  }
+  c.append(feld('Modus', segment([['leistung', 'Leistung jetzt'], ['tag', 'Tag (Summen)']], e.modus === 'tag' ? 'tag' : 'leistung',
+    (m) => block((x) => { x.modus = m; }))));
+  const ums = el('input', { type: 'checkbox', checked: e.umschalten !== false, onchange: (ev) => block((x) => { x.umschalten = ev.target.checked; }) });
+  const schw = el('input', { type: 'number', min: '1', max: '10000', step: '1', value: String(ganz(e.schwelle_w, 10)), style: { width: '90px' },
+    onchange: (ev) => block((x) => { x.schwelle_w = grenze(ganz(ev.target.value, 10), 1, 10000); }) });
+  c.append(el('div', { class: 'energie-optionen' },
+    el('label', { class: 'schalter-feld' }, ums, 'Antippen wechselt Modus'),
+    el('label', { class: 'schalter-feld', title: 'An das Display senden erst ab dieser Änderung (Standard 10 W)' }, 'Schwelle', schw, 'W')));
+  const gruppen = ROLLEN_GRUPPEN.energie;
   const d = vorschauDaten(k);
   c.append(el('div', { class: d.beispiel ? 'feld-warnung' : 'einst-hinweis klein',
-    text: d.beispiel ? 'Vorschau zeigt Beispieldaten' + (d.fehler ? ` (${d.fehler})` : ' – Variablen zuordnen für echte Werte.') : 'Vorschau mit echten Daten aus Symcon.' }));
+    text: !hatQuellen(k) ? 'Es werden nur Kreise mit zugeordneter Variable gezeigt – Variablen den Rollen zuordnen.'
+      : d.beispiel ? 'Vorschau zeigt Beispieldaten' + (d.fehler ? ` (${d.fehler})` : '.') : 'Vorschau mit echten Daten aus Symcon.' }));
   for (const [titel, rollen] of gruppen) {
     c.append(el('div', { class: 'rollen-titel', text: titel }));
     for (const r of rollen) c.append(rolleZeile(k, r));
@@ -2084,9 +2436,7 @@ function energieAbschnitt(c, k) {
   if (fremd.length) {
     c.append(el('p', { class: 'einst-hinweis klein', text: `Weitere belegte Rollen (in dieser Ansicht nicht genutzt): ${fremd.map((q) => q.rolle).join(', ')}` }));
   }
-  if (k.typ === 'energie') {
-    c.append(el('p', { class: 'einst-hinweis klein', text: 'Variable aus der Bibliothek auf eine Rolle ziehen oder suchen. Einheit wird aus dem Profil vorbelegt. CO₂-frei = Anteil des Hausverbrauchs aus PV direkt und Akku (Festlegung, keine Norm).' }));
-  }
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Variable aus der Bibliothek auf eine Rolle ziehen oder suchen. Einheit wird aus dem Profil vorbelegt. CO₂-frei = Anteil des Hausverbrauchs aus PV direkt und Akku (Festlegung, keine Norm).' }));
 }
 
 function kalenderAbschnitt(c, k) {
@@ -2112,6 +2462,132 @@ function kalenderAbschnitt(c, k) {
   if (d.beispiel && d.fehler) c.append(el('div', { class: 'feld-warnung', text: `Vorschau zeigt Beispieldaten (${d.fehler})` }));
 }
 
+/** Variablenfeld mit Suche und Ablage (Ziehen aus der Bibliothek) */
+function variablenFeld(aktuell, onwahl, filter = null, worte = null) {
+  return ablageZiel(objektwahl(aktuell, 'variable', onwahl, filter, worte), (o) => {
+    if (o.objekt !== 'variable') return meldung('Hier passen nur Variablen.', true);
+    onwahl(o.id, o);
+  });
+}
+
+const intervallText = (dt) => (dt < 3600 ? `${dt / 60} min` : dt < 86400 ? `${dt / 3600} h` : '1 Tag');
+
+/** Eine Diagramm-Reihe: Variable, Legendentext, Art, Farbe */
+function reiheZeile(k, i) {
+  const r = k.optionen.diagramm.reihen[i];
+  const std = REIHE_FARBEN[i % REIHE_FARBEN.length];
+  const fz = r.farbe >= 0 ? r.farbe : std;
+  const setz = (fn, gruppe, extra = []) => kachelSetzen(k, () => fn(k.optionen.diagramm.reihen[i]), gruppe ? `r${i}${gruppe}` : null, extra);
+  const variableSetzen = (id, o) => {
+    aendern(() => {
+      const x = k.optionen.diagramm.reihen[i];
+      x.variable = id;
+      if (id && o) x.art = o.zaehler === true || (o.zaehler === undefined && artFuer(einheitRaten(o)) === 'zaehler') ? 'zaehler' : 'wert';
+    });
+    werteHolen();
+  };
+  const o = r.variable > 0 ? bibIndex.get(r.variable) : null;
+  const box = el('div', { class: 'rolle' + (r.variable > 0 ? ' belegt' : '') },
+    el('div', { class: 'rolle-kopf' },
+      el('span', { class: 'rolle-punkt', style: { background: hex(fz) } }),
+      el('span', { class: 'rolle-name', text: `Reihe ${i + 1}` }),
+      el('span', { class: 'rolle-id', text: r.variable > 0 ? (r.art === 'zaehler' ? 'Zähler' : 'Wert') : 'leer' })));
+  box.append(variablenFeld(r.variable, variableSetzen, (x) => x.vtyp === 1 || x.vtyp === 2));
+  if (r.variable > 0) {
+    box.append(el('input', { type: 'text', class: 'rolle-name-feld', value: r.name, maxlength: '32',
+      placeholder: `Legende (leer = ${o && o.name ? o.name : 'Variablenname'})`,
+      oninput: (e) => setz((x) => { x.name = e.target.value.slice(0, 32); }, 'name') }));
+    const art = el('select', { title: 'Zähler: Verbrauch je Intervall (wachsender Zählerstand) · Wert: Mittelwert je Intervall',
+      onchange: (e) => setz((x) => { x.art = e.target.value; }, null, ['einst']) },
+    [['zaehler', 'Zähler'], ['wert', 'Wert']].map(([v, t]) => el('option', { value: v, text: t, selected: r.art === v })));
+    box.append(el('div', { class: 'rolle-details' }, art, farbWahl(r.farbe, std, (v) => setz((x) => { x.farbe = v; }, 'farbe'))));
+    if (o && o.archiviert === false) {
+      box.append(el('div', { class: 'feld-warnung', text: 'Variable wird nicht archiviert – ohne Archiv bleibt die Reihe leer.' }));
+    }
+  }
+  return box;
+}
+
+function diagrammAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: k.typ === 'linie' ? 'Liniendiagramm' : 'Balkendiagramm' }));
+  const d = k.optionen.diagramm;
+  const block = (fn) => kachelSetzen(k, () => fn(k.optionen.diagramm), null, ['einst']);
+  const { n, dt } = diagrammRaster(k.typ, d.zeitraum);
+  c.append(el('div', { class: 'einst-reihe' },
+    feld('Zeitraum', el('select', { onchange: (e) => block((x) => { x.zeitraum = e.target.value; }) },
+      ZEITRAEUME.map(([z, t]) => el('option', { value: z, text: t, selected: z === d.zeitraum })))),
+    el('div', { class: 'einst-hinweis klein', style: { marginTop: '28px' }, text: `${n} × ${intervallText(dt)}` })));
+  const opt = el('div', { class: 'energie-optionen' });
+  if (k.typ === 'balken') {
+    opt.append(el('label', { class: 'schalter-feld' }, el('input', { type: 'checkbox', checked: d.gestapelt,
+      onchange: (e) => block((x) => { x.gestapelt = e.target.checked; }) }), 'Gestapelt (Reihen übereinander)'));
+  }
+  opt.append(el('label', { class: 'schalter-feld' }, el('input', { type: 'checkbox', checked: d.legende,
+    onchange: (e) => block((x) => { x.legende = e.target.checked; }) }), 'Legende zeigen'));
+  c.append(opt);
+  const v = vorschauDaten(k);
+  c.append(el('div', { class: v.beispiel && hatQuellen(k) ? 'feld-warnung' : 'einst-hinweis klein',
+    text: !hatQuellen(k) ? 'Bis zu 4 Variablen zuordnen (suchen oder aus der Bibliothek ziehen). Unbelegte Reihen werden nicht gezeigt.'
+      : v.beispiel ? 'Vorschau zeigt Beispieldaten' + (v.fehler ? ` (${v.fehler})` : '.') : 'Vorschau mit echten Daten aus dem Archiv.' }));
+  d.reihen.forEach((_, i) => c.append(reiheZeile(k, i)));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Art „Zähler“ = Verbrauch je Intervall (Archiv-Aggregation Zähler), „Wert“ = Mittelwert. Vorbelegung aus dem Archiv. Legende: leer = Variablenname, dazu Summe bzw. aktueller Wert.' }));
+}
+
+function kameraAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Kamera' }));
+  const cam = k.optionen.kamera;
+  const setz = (fn, gruppe, extra = []) => kachelSetzen(k, () => fn(k.optionen.kamera), gruppe, extra);
+  c.append(feld('Snapshot-Adresse (JPEG)', el('input', { type: 'text', value: cam.url, spellcheck: false, autocomplete: 'off',
+    placeholder: 'http://192.168.2.20:1984/api/frame.jpeg?src=haustuer',
+    oninput: (e) => setz((x) => { x.url = e.target.value.trim(); }, 'kurl') })));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'RTSP-Kameras über go2rtc: …/api/frame.jpeg?src=<name>, sonst die Snapshot-Adresse der Kamera. Die Adresse bleibt in Symcon; das Display holt das Bild verkleinert über den WebHook.' }));
+  // Formular nur, damit der Browser das Passwortfeld nicht anmahnt
+  c.append(el('form', { class: 'einst-reihe', autocomplete: 'off', onsubmit: (e) => e.preventDefault() },
+    feld('Benutzer (optional)', el('input', { type: 'text', value: cam.benutzer, autocomplete: 'off', spellcheck: false,
+      oninput: (e) => setz((x) => { x.benutzer = e.target.value; }, 'kben') })),
+    feld('Passwort (optional)', el('input', { type: 'password', value: cam.passwort, autocomplete: 'new-password',
+      oninput: (e) => setz((x) => { x.passwort = e.target.value; }, 'kpw') }))));
+  const zf = (wert, min, max, fn) => el('input', { type: 'number', min: String(min), max: String(max), step: '1', value: String(wert), style: { width: '100%' },
+    onchange: (e) => setz((x) => fn(x, grenze(ganz(e.target.value, wert), min, max)), null, ['einst']) });
+  c.append(el('div', { class: 'einst-reihe' },
+    feld('Kachel alle (2–300 s)', zf(cam.intervall, 2, 300, (x, v) => { x.intervall = v; })),
+    feld('Vollbild alle (1–30 s)', zf(cam.vollbild_intervall, 1, 30, (x, v) => { x.vollbild_intervall = v; }))));
+  const idx = kameraIndex(k);
+  c.append(el('div', { class: cam.url && idx < 0 ? 'feld-warnung' : 'einst-hinweis klein',
+    text: !cam.url ? 'Ohne Adresse zeigt die Kachel nur das Kamerasymbol.'
+      : idx < 0 ? 'Vorschaubild erst nach „Speichern & senden“ – das Bild kommt über den WebHook des Moduls.'
+        : 'Vorschau holt das Bild über den WebHook, im eingestellten Intervall, solange es sichtbar ist. Antippen auf dem Display = Vollbild.' }));
+}
+
+/** Einstellungsfeld „Kopfzeile“ (schnittstelle-kacheln-3.md 4.1) */
+function renderKopfEinstellungen(c) {
+  $('#einstTitel').textContent = 'Kopfzeile';
+  const kopf = zustand.kopf;
+  const setz = (fn) => { aendern(() => { fn(zustand.kopf); kopfTemp = ''; }, { teile: ['vorschau', 'einst', 'kopf'] }); werteHolen(); };
+  const schalter = (feldname, text, aus) => el('label', { class: 'schalter-feld' + (aus ? ' aus' : '') },
+    el('input', { type: 'checkbox', checked: !!kopf[feldname], disabled: !!aus, onchange: (e) => setz((x) => { x[feldname] = e.target.checked; }) }), text);
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Gilt für alle Seiten dieses Displays.' }));
+  c.append(el('div', { class: 'energie-optionen' }, schalter('zeigen', 'Kopfzeile zeigen')));
+  if (!kopf.zeigen) {
+    c.append(el('div', { class: 'feld-warnung', text: 'Ohne Kopfzeile beginnt das Raster oben (Rand 20 px). Die Einrichtung öffnet dann 3 s Halten am oberen Rand.' }));
+  }
+  const aus = !kopf.zeigen;
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Links' }));
+  c.append(el('div', { class: 'energie-optionen' }, schalter('titel', 'Seitenname (mit Seitenzahl)', aus)));
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Rechts' }));
+  c.append(feld('Temperatur (Variable, leer = aus)', variablenFeld(kopf.temperatur, (id) => setz((x) => { x.temperatur = id; }),
+    (o) => o.vtyp === 1 || o.vtyp === 2, ['temperatur', 'außen', 'aussen'])));
+  c.append(feld('Text/Wert rechts daneben (Variable, leer = aus)', variablenFeld(kopf.text, (id) => setz((x) => { x.text = id; }))));
+  c.append(el('div', { class: 'energie-optionen' },
+    schalter('wochentag', 'Wochentag (Mo, Di …)', aus),
+    schalter('datum', 'Datum (TT.MM.)', aus),
+    schalter('uhr', 'Uhrzeit (HH:MM)', aus),
+    schalter('sekunden', 'mit Sekunden (HH:MM:SS)', aus || !kopf.uhr),
+    schalter('wlan', 'WLAN-Symbol', aus)));
+  c.append(el('div', { class: 'knopf-reihe' },
+    el('button', { class: 'knopf', text: 'Fertig', onclick: () => { ui.kopfEinst = false; zeichne(['vorschau', 'einst']); } })));
+}
+
 function renderEinstellungen() {
   const c = $('#einstInhalt');
   const k = gewaehlt();
@@ -2122,6 +2598,7 @@ function renderEinstellungen() {
   c.textContent = '';
   ablagen.clear();
   if (!k) {
+    if (ui.kopfEinst) { renderKopfEinstellungen(c); c.scrollTop = rolle; return; }
     $('#einstTitel').textContent = 'Einstellungen';
     renderSeitenEinstellungen(c);
     return;
@@ -2150,9 +2627,7 @@ function renderEinstellungen() {
     class: k.typ === id ? 'aktiv' : '', text: name,
     onclick: () => aendern(() => {
       k.typ = id;
-      if ((id === 'energie' || id === 'balken') && !k.optionen.energie) k.optionen.energie = energieStandard(id);
-      if (id === 'balken' && !k.optionen.energie.ansicht) k.optionen.energie.ansicht = 'strom';
-      if (id === 'kalender' && !k.optionen.kalender) k.optionen.kalender = kalenderStandard();
+      typOptionen(k);
     }),
   })))));
   const spezial = SPEZIAL.has(k.typ);
@@ -2236,8 +2711,10 @@ function renderEinstellungen() {
   }
 
   if (!spezial) { zustaendeAbschnitt(c, k); trendAbschnitt(c, k); }
-  if (k.typ === 'energie' || k.typ === 'balken') energieAbschnitt(c, k);
+  if (k.typ === 'energie') energieAbschnitt(c, k);
+  if (DIAGRAMM.has(k.typ)) diagrammAbschnitt(c, k);
   if (k.typ === 'kalender') kalenderAbschnitt(c, k);
+  if (k.typ === 'kamera') kameraAbschnitt(c, k);
 
   // Position und Größe
   c.append(el('div', { class: 'einst-abschnitt', text: 'Position und Größe' }));
@@ -2311,6 +2788,8 @@ function renderSeitenEinstellungen(c) {
   c.append(el('div', { class: 'einst-reihe' },
     feld('Spalten', rasterAuswahl(s.spalten, (n) => rasterAendern(i, n, s.zeilen))),
     feld('Zeilen', rasterAuswahl(s.zeilen, (n) => rasterAendern(i, s.spalten, n)))));
+  c.append(el('div', { class: 'knopf-reihe', style: { marginTop: '8px' } },
+    el('button', { class: 'knopf', text: 'Kopfzeile bearbeiten …', title: 'Oder auf die Kopfzeile einer Seite klicken', onclick: () => kopfEinstOeffnen(i) })));
   const n = kachelnAuf(i).length;
   c.append(el('p', { class: 'einst-hinweis', text: `${n} Kachel(n), ${s.spalten * s.zeilen} Felder. Insgesamt ${zustand.seiten.length} Seite(n), ${zustand.kacheln.length} von höchstens ${MAX_KACHELN} Kacheln.` }));
   c.append(el('div', { class: 'knopf-reihe' },
@@ -2412,6 +2891,8 @@ async function speichern() {
     });
     if (!d.ok) throw new Error(d.fehler || 'Speichern fehlgeschlagen');
     gespeichert = json;
+    gespeicherteKacheln = JSON.parse(json).kacheln;
+    renderVorschauen();     // Kamerakacheln: Bild jetzt über den WebHook abrufbar
     warnungen = Array.isArray(d.warnungen) ? d.warnungen.map(String) : [];
     if (warnungen.length) {
       meldung(`Gespeichert und gesendet – ${warnungen.length} Warnung(en): ${warnungen.slice(0, 2).join(' · ')}${warnungen.length > 2 ? ' …' : ''}`, 'warnung');
@@ -2431,7 +2912,12 @@ async function speichern() {
 let werteLaeuft = false;
 async function werteHolen() {
   if (werteLaeuft || !geladen) return;
-  const ids = Array.from(new Set(zustand.kacheln.map((k) => k.variable).filter((v) => v > 0)));
+  const kopf = zustand.kopf || {};
+  const ids = Array.from(new Set([
+    ...zustand.kacheln.map((k) => k.variable),
+    ...zustand.kacheln.flatMap((k) => ((k.optionen && k.optionen.diagramm && k.optionen.diagramm.reihen) || []).map((r) => r.variable)),
+    kopf.temperatur, kopf.text,
+  ].filter((v) => v > 0)));
   if (!ids.length) return;
   werteLaeuft = true;
   try {
@@ -2491,12 +2977,18 @@ async function laden() {
   const d = lay.value || {};
   displaySetzen(d.display, d.ausrichtung);
   instanz = { id: 0, name: '', topic: '', ...(d.instanz || {}) };
-  kopfTemp = d.kopf && d.kopf.temperatur ? String(d.kopf.temperatur) : '';
+  // kopf: ab „Kacheln 3“ Einstellungen (temperatur = Variablen-ID); älteres Modul: {"temperatur": "21,5 °C"}
+  const kopfRoh = istObjekt(d.kopf) ? d.kopf : {};
+  const altText = typeof kopfRoh.temperatur === 'string' && !/^\d+$/.test(kopfRoh.temperatur.trim());
+  kopfTemp = altText ? kopfRoh.temperatur : '';
+  zustand.kopf = kopfNormal(altText ? { ...kopfRoh, temperatur: 0 } : kopfRoh);
   zustand.seiten = (Array.isArray(d.seiten) ? d.seiten : []).slice(0, MAX_SEITEN).map(seiteNormal);
   if (!zustand.seiten.length) zustand.seiten.push({ name: 'Start', spalten: 2, zeilen: 3 });
   zustand.kacheln = (Array.isArray(d.kacheln) ? d.kacheln : []).map(kachelNormal);
   if (instanz.name) document.title = `${instanz.name} – Wanddisplay-Editor`;
   gespeichert = layoutJson();
+  // Kamera: Bildabruf nur für Kacheln, die so auf dem Server stehen (umgewandelte Balken zählen nicht als Änderung)
+  gespeicherteKacheln = JSON.parse(gespeichert).kacheln;
   geladen = true;
   fehlerText = '';
   renderVorlagen();
@@ -2528,7 +3020,10 @@ function tastatur(e) {
   if ((e.key === 'Delete' || e.key === 'Backspace') && gewaehlt()) { e.preventDefault(); kachelLoeschen(); return; }
   if (e.key === 'Escape') {
     menueSchliessen();
-    if (ui.auswahl || ui.leer || ui.einstOffen) { ui.auswahl = null; ui.leer = null; ui.einstOffen = false; zeichne(['vorschau', 'einst']); }
+    if (ui.auswahl || ui.leer || ui.einstOffen || ui.kopfEinst) {
+      ui.auswahl = null; ui.leer = null; ui.einstOffen = false; ui.kopfEinst = false;
+      zeichne(['vorschau', 'einst']);
+    }
     return;
   }
   if (e.key === '/') { e.preventDefault(); bibSucheStarten(''); return; }
@@ -2542,7 +3037,7 @@ function ereignisse() {
   $('#btnZoomPlus').addEventListener('click', () => zoomSchritt(1));
   $('#zoomWert').addEventListener('click', () => zoomSetzen(ZOOM_STANDARD));
   $('#btnSpeichern').addEventListener('click', speichern);
-  $('#btnEinstZu').addEventListener('click', () => { ui.auswahl = null; ui.einstOffen = false; zeichne(['vorschau', 'einst']); });
+  $('#btnEinstZu').addEventListener('click', () => { ui.auswahl = null; ui.einstOffen = false; ui.kopfEinst = false; zeichne(['vorschau', 'einst']); });
   $('#symbolZu').addEventListener('click', symbolDialogSchliessen);
   $('#symbolDialog').addEventListener('pointerdown', (e) => { if (e.target.id === 'symbolDialog') symbolDialogSchliessen(); });
   $('#symbolSuche').addEventListener('input', symbolRaster);
@@ -2577,8 +3072,12 @@ function ereignisse() {
     localStorage.setItem('p4editor.vorlagenzu', ui.vorlagenZu ? '1' : '0');
     renderVorlagen();
   });
-  // Uhrzeit in den Kopfzeilen
-  setInterval(() => { const t = uhrzeit(); $$('.dv-zeit').forEach((x) => { x.textContent = t; }); }, 15000);
+  // Uhrzeit in den Kopfzeilen (jede Sekunde, damit auch HH:MM:SS stimmt) und Kamerabilder im Intervall
+  setInterval(() => {
+    const t = kopfZeitText(zustand.kopf || KOPF_STANDARD);
+    $$('.dv-zeit').forEach((x) => { if (x.textContent !== t) x.textContent = t; });
+    kamerasAktualisieren();
+  }, 1000);
   setInterval(werteHolen, WERTE_INTERVALL);
   // Trend (5 min) und Vorschau-Pakete (60 s) veralten – beim Neuzeichnen werden sie neu geholt
   setInterval(() => { if (geladen && !zug) renderVorschauen(); }, VORSCHAU_ALTER);

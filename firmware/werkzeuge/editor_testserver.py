@@ -9,7 +9,8 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses (mit kategorien, kat, kalender)
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
         ?api=verlauf&id=…&stunden=1|6|24|168   erzeugte Trendkurve (48 Punkte 0–1000)
-        ?api=vorschau     POST, eine Kachel (energie/balken/kalender) -> Beispielpaket wie fuers Display
+        ?api=vorschau     POST, eine Kachel (energie/balken/linie/kalender) -> Beispielpaket wie fuers Display
+        ?kamera=<index>&b=..&h=..   Kamerabild der Kachel <index> (0-basiert) als festes Test-JPEG
 
 Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
                 [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]
@@ -51,14 +52,51 @@ CONTENT_TYPES = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
 }
-TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "kalender"}
-OHNE_VARIABLE = {"frei", "energie", "balken", "kalender", "taster"}   # Variable nicht noetig
+TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "linie", "kalender", "kamera"}
+OHNE_VARIABLE = {"frei", "energie", "balken", "linie", "kalender", "kamera", "taster"}   # Variable nicht noetig
 ZUSTAND_OPS = {"=", "!=", "<", "<=", ">", ">=", "*"}
 TREND_STUNDEN = {0, 1, 6, 24, 168}
 # Instanzen des Moduls „Kalender“ (schnittstelle-kacheln-2.md 3.1)
 KALENDER = [{"id": 23456, "name": "Familie"}, {"id": 23461, "name": "Müllabfuhr"}]
 # Variablen in diesen Räumen gelten als nicht archiviert (verlauf -> Fehler)
 NICHT_ARCHIVIERT = {"Hobbyraum", "Vorratsraum"}
+# Diagramme (schnittstelle-kacheln-3.md 3): Zeitraum -> (Anzahl, Intervall s) fuer balken / linie
+DIAGRAMM_RASTER = {
+    "6h": {"balken": (24, 900), "linie": (72, 300)},
+    "heute": {"balken": (24, 3600), "linie": (96, 900)},
+    "24h": {"balken": (24, 3600), "linie": (96, 900)},
+    "48h": {"balken": (48, 3600), "linie": (96, 1800)},
+    "7d": {"balken": (7, 86400), "linie": (84, 7200)},
+    "30d": {"balken": (30, 86400), "linie": (90, 28800)},
+}
+KOPF_FELDER_BOOL = ("zeigen", "titel", "uhr", "sekunden", "datum", "wochentag", "wlan")
+# Kleines festes Test-JPEG (192 x 108, Baseline) fuer ?kamera=… – ohne Pillow im Testserver
+TEST_JPEG = base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxO"
+    "UlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09P"
+    "T09PT09PT0//wAARCABsAMADASIAAhEBAxEB/8QAGgABAQACAwAAAAAAAAAAAAAAAAEDBAIFBv/EADwQAAIBAwAGBQgJBAMAAAAA"
+    "AAABAgMEEQUSEyExkUFRUqGzFSIzNGFzg7EGFCMyQlWi0dIkNUNTYnTB/8QAGgEAAgMBAQAAAAAAAAAAAAAAAAECBAUDBv/EACYR"
+    "AAICAQMEAgIDAAAAAAAAAAABAhEDBCFRBRITMTJBIpEzYXH/2gAMAwEAAhEDEQA/AOgpwdSahFxTbwtaSiub3G69E3kZSTVBOMFU"
+    "l/UU90XjDfndOsuZonc07u1lcXOvOk4VLKjSW1U9VyiqWU9Xf+F8j0E5SXoppI0aej7mprakYSw3HdUj5zSy1Hf5z4cM8TnT0Xd1"
+    "I0pQVGSrT1IYr08ylu3Yzx85czata9rTTp1q9CVBVXKVJU5vdhb6cmsp7sb2uC4nDR91Qo+TNpPGwvXVqbm9WP2e/wDS+RBzn9B2"
+    "o1p2FzTpSquEZU4x1nOFSMljKXFPrlHd7SRsriV5O01Eq1NyUouaSWqm5b28bsM7Grd2cdG1bek6UZypSX2O01JN1KbX39+cRlno"
+    "3IVKlp5aurpXtF0rh3GGozzHXjNLPm9bXDIlklXrkTijrK9vVt3HaxWJLMZRkpJr2NbmYzaup0o2lC1pVFV2cpzlNJpZlqrCyk/w"
+    "95qk1JtbkGgUFHYqBSFOWXNDGrkyeLBPK6ggUhyI4s8MquLHm088LqaBSFOlnCgUFFYqBSFCxUCnp9D6Kp29KNe4ipVpJNKS+509"
+    "PSdpOEKkHCpCM4vipLKZiZutwhk7YxtL7sv4+nSlG26PClOx0xo1WVVTpZdGo93/ABfVn5HXGphzwzQU4emUcmKWOTjL2dcUAtWW"
+    "6KAUVioFAFYqKAUTlW7F23sgUJFM7P1BR2x7/wBmjg6e5flk2XAABlTnKbuTs14Y4wXbFUgMgCjJxdxdMJwjNdslaOSeTkYyqWOJ"
+    "p4dfe2T9mRqOmtfli/RzKRb+BTQUk1aMpxadMoBRWRo93TnGpTjUg8xmlJPrTOR5XRelqlktlUi6lFvhnfHrx+x2U/pDbKDdOjVl"
+    "LoUsJc8s8lm6ZnhPtgrX0zbx6zHKNydMfSWcVZ0qbfnSqZS9iTz80ecM11c1buu61aWZPo6EupGI9DosD0+FQb3MnU5PLkckdcUh"
+    "S/Z3oFBQsVApCisVFCBSLp+wVrdG5oqEal7qzipR2VV4aysqnJrvMuzp9iPI4aI9f+DV8ORlMnXJKargvaaUu12zjs6fYjyGzp9i"
+    "PI5Aolm2cdnT7EeQ2dPsR5HIAFs47On2I8hpCnThC01IRjrUW3hYy9ea/wDEci6S9HZe4fiTLejSeTcraqUlDZmikikKaqpejMdv"
+    "2UAoWRoFIUViooBQsVHXFIU6WXqBQUVioFIULFQKAKxUb2iPXvg1fDkZTFoj174NXw5GUy9d81/hb03xYAPP+Urz/d+lfsVFGzu5"
+    "UegB5/ylef7v0r9jvLeTnbUpyeZSgm37cA4tApJmQukvR2XuH4kyF0j6Oy9w/EmWNJ/IcNT8DSKQpp2Z9AoKKxUCkKKxUCgorFR1"
+    "wBSXlhyi9sCkyi5QvLDkWxQTKLldYeWHIilOOsusususXljyKjf0R698Gr4cjIYtESTv9z/w1fDkZShq5KUk0WcHpg8oerPKHDGd"
+    "MgPTWnqdH3cfkeZPTWnqdH3cfkOYoGUukfR2XuH4kyDSc4xhZJvH2D8SZPTNKdshqPgagOG1h2u4u1h2u4veSPJSo5lMe2p9ruLt"
+    "qfa7g8keRdpkBj21PtdxdvT7XcxeSPIu1mQpi29LtdzLt6Xa7mLyR5F2s0gAUTsAAAAAAAAAAb2hv7h8Gt4cjZOvs7mVpcKtCEJt"
+    "KUdWecNNNPg0+DNryqvy+051P5ias74siitzMeUPS+VV+X2nOp/M6b6pT65cwiqJSyxZpnprT1Oj7uPyOl+qU+uXM7ajpFUaFOkr"
+    "G2lqRUdaTqZeFxeJDkrCOWKNkw6Y4WX/AF34kx5VX5fac6n8zXvbyV5Om5UqdNU4akYwzjGW+lt8WyMY0LJkUlSNYAEiuAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf/9k="
+)
 
 # ---------------------------------------------------------------------------
 # Formatierung wie GetValueFormatted (deutsch)
@@ -342,13 +380,15 @@ def bibliothek_erzeugen():
                 "vtyp": vtyp, "profil": profil, "aktion": std["aktion"],
                 "art": art, "symbol": symbol or std["symbol"],
                 "_wert": wert, "min": std.get("min", 0), "max": std.get("max", 100),
+                # Archiv (schnittstelle-kacheln-3.md 3.5): Zaehler = Aggregation „Zähler“
+                "zaehler": profil == "~Electricity", "archiviert": raum not in NICHT_ARCHIVIERT,
             })
     for ordner, name, symbol in SKRIPTE:
         objekte.append({
             "id": neue_id(), "objekt": "skript", "name": name,
             "pfad": f"Skripte / {ordner} / {name}", "raum": ordner,
             "vtyp": -1, "profil": "", "aktion": True, "art": "skript", "symbol": symbol,
-            "_wert": None, "min": 0, "max": 100,
+            "_wert": None, "min": 0, "max": 100, "zaehler": False, "archiviert": False,
         })
     return objekte
 
@@ -490,12 +530,32 @@ def energie_seite(seite, pos):
     ]
 
 
+def diagramm_seite(seite, pos):
+    """Kacheln der Beispielseite „Diagramme“ (balken 2 x 1, linie 2 x 1, kamera 2 x 2); pos: Name -> (x, y)."""
+    return [
+        freie_kachel(seite, *pos["balken"], "balken", "Strom", b=2, h=1, optionen={"diagramm": {
+            "zeitraum": "24h", "gestapelt": False, "legende": True, "reihen": [
+                {"variable": finde("Energie", "PV Ertrag heute")["id"], "name": "PV", "farbe": -1, "art": "zaehler"},
+                {"variable": finde("Energie", "Zählerstand Bezug")["id"], "name": "Bezug", "farbe": -1, "art": "zaehler"},
+            ]}}),
+        freie_kachel(seite, *pos["linie"], "linie", "Temperaturen", b=2, h=1, optionen={"diagramm": {
+            "zeitraum": "48h", "gestapelt": False, "legende": True, "reihen": [
+                {"variable": finde("Garten", "Außentemperatur")["id"], "name": "Außen", "farbe": -1, "art": "wert"},
+                {"variable": finde("Wohnzimmer", "Temperatur")["id"], "name": "Wohnen", "farbe": 0xE74C3C, "art": "wert"},
+            ]}}),
+        freie_kachel(seite, *pos["kamera"], "kamera", "Haustür", b=2, h=2, symbol="camera", optionen={"kamera": {
+            "url": "http://192.168.2.20:1984/api/frame.jpeg?src=haustuer", "benutzer": "", "passwort": "",
+            "intervall": 10, "vollbild_intervall": 2}}),
+    ]
+
+
 LAYOUT = {
     "seiten": [
         {"name": "Start", "spalten": 2, "zeilen": 3},
         {"name": "Licht", "spalten": 3, "zeilen": 4},
         {"name": "Energie", "spalten": 2, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 2, "zeilen": 5},
+        {"name": "Diagramme", "spalten": 2, "zeilen": 4},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -512,6 +572,7 @@ LAYOUT = {
         kachel(2, 0, 1, "Energie", "Hausverbrauch", "anzeige", text="Verbrauch"),
         kachel(2, 1, 1, "Energie", "Batterie Ladestand", "anzeige", text="Speicher"),
         *energie_seite(3, {"energie": (0, 0), "balken": (0, 2), "kalender": (0, 3), "frei": (0, 4), "frei2": (1, 4)}),
+        *diagramm_seite(4, {"balken": (0, 0), "linie": (0, 1), "kamera": (0, 2)}),
     ],
 }
 
@@ -522,6 +583,7 @@ LAYOUT_LCD4B = {
         {"name": "Licht", "spalten": 2, "zeilen": 2},
         {"name": "Energie", "spalten": 4, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 4},
+        {"name": "Diagramme", "spalten": 4, "zeilen": 4},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -542,6 +604,7 @@ LAYOUT_LCD4B = {
         kachel(2, 0, 2, "Energie", "PV Ertrag heute", "anzeige", b=2, text="PV heute"),
         kachel(2, 2, 2, "Energie", "Verbrauch heute", "anzeige", b=2, text="Verbrauch heute"),
         *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
+        *diagramm_seite(4, {"balken": (0, 0), "linie": (2, 0), "kamera": (0, 1)}),
     ],
 }
 
@@ -552,6 +615,7 @@ LAYOUT_QUER = {
         {"name": "Licht", "spalten": 5, "zeilen": 3},
         {"name": "Energie", "spalten": 4, "zeilen": 2},
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 3},
+        {"name": "Diagramme", "spalten": 4, "zeilen": 3},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -581,6 +645,7 @@ LAYOUT_QUER = {
         kachel(2, 2, 1, "Energie", "PV Ertrag heute", "anzeige", text="PV heute"),
         kachel(2, 3, 1, "Energie", "Strompreis", "anzeige", text="Preis"),
         *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
+        *diagramm_seite(4, {"balken": (0, 0), "linie": (2, 0), "kamera": (0, 1)}),
     ],
 }
 
@@ -606,6 +671,10 @@ def display_daten(typ, ausrichtung=""):
 
 
 DISPLAY = display_daten("lcd5")
+
+# Kopfzeile (schnittstelle-kacheln-3.md 4.1), gilt fuer alle Seiten
+KOPF = {"zeigen": True, "titel": True, "temperatur": finde("Garten", "Außentemperatur")["id"], "uhr": True,
+        "sekunden": False, "datum": False, "wochentag": False, "wlan": True, "text": 0}
 
 # ---------------------------------------------------------------------------
 # Validierung (wie Schnittstelle)
@@ -665,7 +734,57 @@ def optionen_pruefen(i, opt, typ, warnungen):
                 return None, f"Kachel {i}: Energie-Quelle ungültig"
             if v > 0 and v not in NACH_ID:
                 warnungen.append(f"Kachel {i}: Variable #{v} der Rolle „{q.get('rolle')}“ fehlt")
+    if typ in ("balken", "linie") or "diagramm" in opt:
+        d = opt.get("diagramm") or {}
+        if not isinstance(d, dict) or d.get("zeitraum", "24h") not in DIAGRAMM_RASTER:
+            return None, f"Kachel {i}: Diagramm-Zeitraum ungültig (6h, heute, 24h, 48h, 7d, 30d)"
+        reihen = d.get("reihen", [])
+        if not isinstance(reihen, list) or len(reihen) > 4:
+            return None, f"Kachel {i}: höchstens 4 Diagramm-Reihen erlaubt"
+        for n, r in enumerate(reihen, 1):
+            v = r.get("variable", 0) if isinstance(r, dict) else None
+            f = r.get("farbe", -1) if isinstance(r, dict) else None
+            if not ist_int(v) or v < 0 or not ist_int(f) or not -1 <= f <= 0xFFFFFF \
+                    or not isinstance(r.get("name", ""), str) or r.get("art", "wert") not in ("zaehler", "wert"):
+                return None, f"Kachel {i}, Reihe {n}: ungültig"
+            if v > 0 and v not in NACH_ID:
+                warnungen.append(f"Kachel {i}: Variable #{v} der Reihe {n} fehlt")
+            elif v > 0 and NACH_ID[v]["raum"] in NICHT_ARCHIVIERT:
+                warnungen.append(f"Kachel {i}: Variable #{v} der Reihe {n} wird nicht archiviert")
+        if typ in ("balken", "linie") and not any(isinstance(r, dict) and r.get("variable", 0) > 0 for r in reihen):
+            warnungen.append(f"Kachel {i}: Diagramm ohne Variable")
+    if typ == "kamera" or "kamera" in opt:
+        c = opt.get("kamera") or {}
+        if not isinstance(c, dict) or not all(isinstance(c.get(f, ""), str) for f in ("url", "benutzer", "passwort")):
+            return None, f"Kachel {i}: „kamera“ ungültig"
+        iv, voll = c.get("intervall", 10), c.get("vollbild_intervall", 2)
+        if not ist_int(iv) or not ist_int(voll) or not 2 <= iv <= 300 or not 1 <= voll <= 30:
+            return None, f"Kachel {i}: Kamera-Intervall 2–300 s, Vollbild 1–30 s"
+        if typ == "kamera" and not c.get("url"):
+            warnungen.append(f"Kachel {i}: Kamera ohne Adresse")
     return opt, None
+
+
+def kopf_pruefen(kopf, warnungen):
+    """Kopfzeilen-Einstellungen (schnittstelle-kacheln-3.md 4.1) -> (kopf, None) oder (None, Fehler)."""
+    if kopf is None:
+        return dict(KOPF), None
+    if not isinstance(kopf, dict):
+        return None, "„kopf“ muss ein Objekt sein"
+    neu = {}
+    for feld in KOPF_FELDER_BOOL:
+        v = kopf.get(feld, KOPF.get(feld, False))
+        if not isinstance(v, bool):
+            return None, f"Kopfzeile: „{feld}“ muss true/false sein"
+        neu[feld] = v
+    for feld, wort in (("temperatur", "Temperatur"), ("text", "Text")):
+        v = kopf.get(feld, 0)
+        if not ist_int(v) or v < 0:
+            return None, f"Kopfzeile: „{feld}“ muss eine Variablen-ID ≥ 0 sein"
+        if v > 0 and v not in NACH_ID:
+            warnungen.append(f"Kopfzeile: {wort}-Variable #{v} fehlt")
+        neu[feld] = v
+    return neu, None
 
 
 def pruefen(daten):
@@ -750,7 +869,10 @@ def pruefen_intern(daten, warnungen):
                                   f"„{seite['name']}“ (Spalte {xx + 1}, Zeile {yy + 1})")
                 belegt[(s, xx, yy)] = i
         neue_kacheln.append(n)
-    return {"seiten": neue_seiten, "kacheln": neue_kacheln}, None
+    kopf, fehler = kopf_pruefen(daten.get("kopf"), warnungen)
+    if fehler:
+        return None, fehler
+    return {"seiten": neue_seiten, "kacheln": neue_kacheln, "kopf": kopf}, None
 
 
 # ---------------------------------------------------------------------------
@@ -840,45 +962,6 @@ def energie_paket(modus, w):
     return p
 
 
-def balken_paket(ansicht, w):
-    n = datetime.now().hour + 1
-    if n < 9:   # frueh am Tag waere die Vorschau fast leer: Beispiel = ganzer Tag
-        n = 24
-    p = {"v": 1, "t0": tagesbeginn(), "n": n}
-    if ansicht == "einfach":
-        gas = "gas" in w or "wasser" not in w
-        reihe = []
-        for h in range(n):
-            if gas:
-                v = 120 + 700 * math.exp(-((h - 6.5) ** 2) / 3) + 500 * math.exp(-((h - 18) ** 2) / 4)
-            else:
-                v = 4 + 60 * math.exp(-((h - 7) ** 2) / 1.5) + 45 * math.exp(-((h - 19.5) ** 2) / 2)
-            reihe.append(int(round(v)))
-        p["w"], p["sum"] = reihe, sum(reihe)
-        return p
-    reihen = {k: [] for k in ("bezug", "pv", "entl", "einsp", "laden")}
-    for h in range(n):
-        haus = 300 + 900 * math.exp(-((h - 7) ** 2) / 2) + 700 * math.exp(-((h - 12.5) ** 2) / 3) \
-            + 1400 * math.exp(-((h - 19) ** 2) / 4)
-        pv = max(0.0, math.sin(math.pi * (h - 6) / 14)) * 3600 if 6 <= h <= 20 else 0.0
-        laden = min(max(0.0, pv - haus), 1800) if 9 <= h <= 15 else 0.0
-        entl = min(haus, 900) if (h >= 19 or h <= 1) else 0.0
-        einsp = max(0.0, pv - haus - laden)
-        bezug = max(0.0, haus - min(pv, haus) - entl)
-        for k, v in (("bezug", bezug), ("pv", min(pv, haus)), ("entl", entl), ("einsp", einsp), ("laden", laden)):
-            reihen[k].append(int(round(v)))
-    rollen = {"bezug": ("netz", "netz_bezug"), "pv": ("pv",), "entl": ("akku", "akku_entladen"),
-              "einsp": ("netz", "netz_einsp"), "laden": ("akku", "akku_laden")}
-    summe = 0
-    for k, r in rollen.items():
-        if any(x in w for x in r):
-            p[k] = reihen[k]
-            if k in ("bezug", "pv", "entl"):
-                summe += sum(reihen[k])
-    p["sum"] = summe
-    return p
-
-
 def kalender_paket(kal):
     inst = kal.get("instanz", 0)
     if not any(k["id"] == inst for k in KALENDER):
@@ -914,20 +997,116 @@ def kalender_paket(kal):
     return {"v": 1, "ts": int(jetzt), "t": termine[:anzahl]}, None
 
 
+def schoene_achse(mn, mx, einheit):
+    """Achse mit 3–5 Beschriftungen (wie Modul/Editor), letzte mit Einheit."""
+    if mx - mn < 1e-9:
+        mx = mn + (abs(mn) * 0.2 if abs(mn) > 1 else 1)
+    roh = (mx - mn) / 4
+    p10 = 10 ** math.floor(math.log10(roh))
+    schritt = next(f * p10 for f in (1, 2, 2.5, 5, 10) if f * p10 >= roh - 1e-12)
+    a, b = math.floor(mn / schritt + 1e-9) * schritt, math.ceil(mx / schritt - 1e-9) * schritt
+    stellen = min(3, len(f"{schritt:.3g}".partition(".")[2]))
+    txt, v = [], a
+    while v <= b + schritt / 2:
+        txt.append(zahl_de(0.0 if abs(v) < 1e-9 else v, stellen))
+        v += schritt
+    if einheit and txt:
+        txt[-1] += " " + einheit
+    return {"min": round(a, 3), "max": round(b, 3), "txt": txt}
+
+
+def einheit_von(o):
+    m = re.match(r"^-?[\d.,]+\s*(\S.*)$", formatieren(o["profil"], o["_wert"]) if o["vtyp"] != 0 else "")
+    return m.group(1) if m else ""
+
+
+def diagramm_paket(typ, d):
+    """Paket wie MQTT <topic>/diagramm/<id> (schnittstelle-kacheln-3.md 3.3), Werte erzeugt."""
+    zeitraum = d.get("zeitraum", "24h") if d.get("zeitraum") in DIAGRAMM_RASTER else "24h"
+    n, dt = DIAGRAMM_RASTER[zeitraum][typ]
+    jetzt = time.time()
+    if zeitraum == "heute":
+        t0 = tagesbeginn()
+        ji = min(n - 1, int((jetzt - t0) // dt))
+    elif dt >= 86400:
+        t0 = int(time.mktime((datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+                              - timedelta(days=n - 1)).timetuple()))
+        ji = n - 1
+    else:
+        t0 = int(jetzt // dt * dt - (n - 1) * dt)
+        ji = n - 1
+    reihen = [r for r in (d.get("reihen") or []) if isinstance(r, dict) and ist_int(r.get("variable"))
+              and r["variable"] > 0][:4]
+    if not reihen:
+        return None, "Keine Variablen zugeordnet"
+    p = {"v": 1, "t0": t0, "dt": dt, "n": n, "jetzt": ji, "r": [], "lg": []}
+    g = lambda x, m, b: math.exp(-((x - m) ** 2) / b)
+    for j, r in enumerate(reihen):
+        o = NACH_ID.get(r["variable"])
+        name = r.get("name") or (o["name"] if o else f"#{r['variable']}")
+        if not o or o["objekt"] != "variable" or o["vtyp"] == 3 or o["raum"] in NICHT_ARCHIVIERT:
+            p["r"].append({"w": [None] * (ji + 1), "e": ""})
+            p["lg"].append(f"{name} --")
+            continue
+        rnd = random.Random(o["id"] * 31 + n)
+        zaehler = r.get("art") == "zaehler"
+        e = "kWh" if zaehler and o["profil"] in ("~Electricity", "~Watt") else einheit_von(o)
+        jetzt_w = float(o["_wert"]) if o["vtyp"] != 0 else (1.0 if o["_wert"] else 0.0)
+        pv = any(x in o["name"] for x in ("PV", "Einspeis"))
+        w = []
+        for s_ in range(ji + 1):
+            ts = datetime.fromtimestamp(t0 + s_ * dt)
+            std = ts.hour + ts.minute / 60 + dt / 7200
+            if zaehler:
+                if dt >= 86400:
+                    v = (17 if pv else 12) * rnd.uniform(0.6, 1.4)
+                else:
+                    kw = (max(0.0, math.sin(math.pi * (std - 6) / 14)) * 3.4 if 6 <= std <= 20 else 0.0) if pv \
+                        else 0.3 + 0.9 * g(std, 7, 2) + 0.7 * g(std, 12.5, 3) + 1.4 * g(std, 19, 4)
+                    v = kw * dt / 3600 * rnd.uniform(0.85, 1.15)
+            elif o["profil"] == "~Watt":
+                v = (max(0.0, math.sin(math.pi * (std - 6) / 14)) * 4200 if 6 <= std <= 20 else 0.0) if pv \
+                    else max(0.0, jetzt_w * (0.6 + 0.5 * math.sin(2 * math.pi * std / 24)) + rnd.uniform(-60, 60))
+            else:
+                amp = max(abs(jetzt_w) * 0.08, 1.5)
+                v = jetzt_w + amp * math.sin(2 * math.pi * (std - 15) / 24) + rnd.uniform(-0.3, 0.3) * amp
+            w.append(round(v, 3))
+        p["r"].append({"w": w, "e": e})
+        if zaehler:
+            summe = sum(w)
+            p["lg"].append(f"{name} {zahl_de(summe, 1 if summe < 100 else 0)} {e}".strip())
+        else:
+            p["lg"].append(f"{name} {formatieren(o['profil'], o['_wert'])}")
+    werte = [v for r in p["r"] for v in r["w"] if v is not None]
+    if typ == "balken" and d.get("gestapelt"):
+        summen = [sum(max(0.0, r["w"][i]) for r in p["r"] if i < len(r["w"]) and r["w"][i] is not None)
+                  for i in range(ji + 1)]
+        mn, mx = 0.0, max(summen or [1.0])
+    else:
+        mn, mx = min(werte or [0.0]), max(werte or [1.0])
+        if typ == "balken":
+            mn = min(0.0, mn)
+    p["y"] = schoene_achse(mn, mx, next((r["e"] for r in p["r"] if r["e"]), ""))
+    return p, None
+
+
 def vorschau(k):
     if not isinstance(k, dict):
         return None, "Ungültige Kachel"
     typ, opt = k.get("typ"), k.get("optionen") or {}
     if not isinstance(opt, dict):
         return None, "„optionen“ muss ein Objekt sein"
-    if typ in ("energie", "balken"):
+    if typ in ("balken", "linie"):
+        d = opt.get("diagramm")
+        if not isinstance(d, dict):
+            return None, "„diagramm“ fehlt (alte Energie-Balken wandelt der Editor beim Laden um)"
+        return diagramm_paket(typ, d)
+    if typ == "energie":
         e = opt.get("energie") or {}
         w = quellen_werte(e)
         if not w:
             return None, "Keine Quellen zugeordnet"
-        if typ == "energie":
-            return energie_paket(e.get("modus", "leistung"), w), None
-        return balken_paket(e.get("ansicht", "strom"), w), None
+        return energie_paket(e.get("modus", "leistung"), w), None
     if typ == "kalender":
         return kalender_paket(opt.get("kalender") or {})
     return None, f"Keine Vorschau für Typ „{typ}“"
@@ -1003,6 +1182,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.zugriff_ok():
             return
         q = parse_qs(teile.query, keep_blank_values=True)
+        if "kamera" in q:
+            return self.kamera_senden(q)
         api = q.get("api", [None])[0]
         datei = q.get("datei", [None])[0]
         if api is None:
@@ -1030,7 +1211,7 @@ class Handler(BaseHTTPRequestHandler):
             with SPERRE:
                 antwort = {
                     "instanz": INSTANZ, "display": DISPLAY, "ausrichtung": DISPLAY["ausrichtung"],
-                    "kopf": {"temperatur": "4,0 °C"},
+                    "kopf": KOPF,
                     "seiten": LAYOUT["seiten"], "kacheln": LAYOUT["kacheln"],
                 }
                 return self.senden(200, json.loads(json.dumps(antwort)))
@@ -1069,6 +1250,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.senden(200, {"werte": werte})
         return self.fehler(400, f"Unbekannte API „{api}“")
 
+    def kamera_senden(self, q):
+        """?kamera=<KachelIndex, 0-basiert>&b=&h= (schnittstelle-kacheln-3.md 5.2): festes Test-JPEG."""
+        idx = q.get("kamera", [""])[0]
+        with SPERRE:
+            kacheln = LAYOUT["kacheln"]
+            k = kacheln[int(idx)] if idx.isdigit() and int(idx) < len(kacheln) else None
+        if not k or k.get("typ") != "kamera":
+            return self.senden(404, "Keine Kamerakachel mit diesem Index", "text/plain; charset=utf-8")
+        if not ((k.get("optionen") or {}).get("kamera") or {}).get("url"):
+            return self.senden(502, "Keine Kamera-Adresse eingetragen", "text/plain; charset=utf-8")
+        self.senden(200, TEST_JPEG, "image/jpeg")
+
     def datei_senden(self, name):
         name = name.replace("\\", "/")
         if (not name or name.startswith("/") or ":" in name or "\x00" in name
@@ -1106,9 +1299,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.senden(200, {"ok": False, "fehler": fehler})
         with SPERRE:
             LAYOUT["seiten"], LAYOUT["kacheln"] = neu["seiten"], neu["kacheln"]
+            if isinstance(daten.get("kopf"), dict):     # wie Modul: kopf nur, wenn mitgeschickt
+                KOPF.clear()
+                KOPF.update(neu["kopf"])
         kompakt = lambda d: json.dumps(d, ensure_ascii=False, separators=(",", ":"))
         print(f"     gespeichert (nur im Speicher): {len(neu['seiten'])} Seiten, {len(neu['kacheln'])} Kacheln", flush=True)
         print("     seiten: " + kompakt(neu["seiten"]), flush=True)
+        print("     kopf: " + kompakt(KOPF), flush=True)
         for k in neu["kacheln"]:
             print("     " + kompakt(k), flush=True)
         for w in warnungen:

@@ -32,7 +32,8 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
   "display": {"typ": "lcd10", "breite": 1280, "hoehe": 800, "ausrichtung": "quer", "zoll": "10,1",
               "name": "ESP32-P4-WIFI6-Touch-LCD-10.1"},
   "ausrichtung": "quer",
-  "kopf":    {"temperatur": "21,5 °C"},
+  "kopf":    {"zeigen": true, "titel": true, "temperatur": 23456, "uhr": true, "sekunden": false,
+              "datum": false, "wochentag": false, "wlan": true, "text": 0},
   "seiten":  [{"name": "Start", "spalten": 2, "zeilen": 3}],
   "kacheln": [{
      "seite": 0, "x": 0, "y": 0, "b": 1, "h": 1,
@@ -65,7 +66,11 @@ Zugriff: nur aus privaten Netzen (10/8, 172.16/12, 192.168/16, 127/8, ::1, fc00:
   Standardzoom: min(520 / `hoehe`, 760 / `breite`) – Seite höchstens ca. 520 px hoch und 760 px breit
   (5 Zoll ≈ 41 %, 4 Zoll ≈ 72 %, 1280 × 800 quer ≈ 59 %); der Zoom wird je Typ und Ausrichtung gemerkt.
   Kopfanzeige im Editor z. B. „10,1 Zoll · 1280 × 800 quer“.
-- `typ` (Kachel): `schalter` | `taster` | `dimmer` | `anzeige`, ab „Kacheln 2“ auch `frei` | `energie` | `balken` | `kalender` (plus Feld `optionen`, siehe unten)
+- `typ` (Kachel): `schalter` | `taster` | `dimmer` | `anzeige`, ab „Kacheln 2“ auch `frei` | `energie` | `balken` | `kalender`,
+  ab „Kacheln 3“ auch `linie` | `kamera` (plus Feld `optionen`, siehe unten)
+- `kopf` (ab „Kacheln 3“): Kopfzeilen-Einstellungen für alle Seiten (schnittstelle-kacheln-3.md 4.1), `temperatur`/`text` =
+  Variablen-IDs (0 = aus); formatierte Werte für die Vorschau holt der Editor über `api=werte`. Der Editor schickt `kopf`
+  bei `speichern` mit. Älteres Modul mit `{"temperatur": "21,5 °C"}` (Text) wird noch angezeigt.
 - `farbe`, `farbe_aktiv`: Ganzzahl `0xRRGGBB`, `-1` = Standard (Kachel `#2a3038`, aktiv `#f2b33d`)
 - Grenzen: 1–16 Seiten, Raster je Seite 2–8 Spalten × 2–8 Zeilen, Kachel muss ganz im Raster liegen, Kacheln einer Seite dürfen sich nicht überlappen, höchstens 512 Kacheln.
 - Im Symcon-Modul stehen die Kacheln weiter in der Listen-Eigenschaft `Kacheln` mit den Spalten
@@ -161,7 +166,7 @@ ein JSON-Text wird beim Laden ebenfalls akzeptiert). Felder: `zeile2` (≤ 47), 
 
 Bedienung:
 - **Spalte „Freie Kacheln“** (links, einklappbar): Vorlagen Freie Kachel, Taster mit Skript, Anzeige mit Zuständen,
-  Trend-Kachel (2 × 1), Energiefluss (2 × 2), Stundenbalken Strom (2 × 1), Balken Gas/Wasser (2 × 1), Kalender (2 × 1).
+  Energiefluss (2 × 2), Balkendiagramm (2 × 1), Liniendiagramm (2 × 1), Kalender (2 × 1), Kamera (2 × 1) – ab „Kacheln 3“.
   Ziehen auf eine Seite oder anklicken (gewähltes leeres Feld bzw. erstes freies Feld; passt die Größe nicht, Mindestgröße bzw. 1 × 1).
 - **Einstellungsfeld**: Typ-Auswahl mit 8 Typen; **Zeile 2**; Variable bei `frei` optional, bei `energie`/`balken`/`kalender`
   ausgeblendet; Skript bei `taster` und `frei`. Abschnitt **Zustände**: Regelliste (Bedingung, Wert, Text mit `{wert}`,
@@ -182,6 +187,30 @@ Bedienung:
 - **Mindestgrößen** `energie` 2 × 2, `balken` 2 × 1, `kalender` 1 × 1: gelb gestrichelter Rahmen und Hinweis, Speichern bleibt möglich.
 - **Warnungen** aus `speichern`: gelbe Meldung, Liste im Einstellungsfeld (ohne Auswahl) und bei der betroffenen Kachel.
 
+## Etappe „Kacheln 3“ im Editor (verbindlich: [schnittstelle-kacheln-3.md](schnittstelle-kacheln-3.md))
+
+- **Typen** 10 (neu `linie` „Liniendiagramm“, `kamera`; `balken` heißt „Balkendiagramm“). Mindestgröße `linie` 2 × 1, `kamera` 1 × 1.
+- **Diagramme** (`balken`, `linie`): Abschnitt mit Zeitraum (6 h, Heute, 24 h, 48 h, 7 Tage, 30 Tage; Raster nach 3.2),
+  „Gestapelt“ (nur `balken`), „Legende zeigen“ und 4 Reihen (Variablenauswahl mit Suche bzw. Ziehen aus der Bibliothek,
+  Legendentext, Art Zähler/Wert – Vorbelegung aus `zaehler` der Bibliothek –, Farbe mit Standardfarbe je Reihe,
+  Warnung bei `archiviert: false`). Im Editor immer 4 Reihen; beim Speichern fallen unbelegte Reihen **am Ende** weg
+  (Index bleibt für die Standardfarbe gültig). Vorschau: Achse links (`y.txt`), Zeitachse unten (HH bzw. TT.), Legende
+  oben, Balken nebeneinander/gestapelt bzw. Linien (Lücken bei `null`), Daten aus `api=vorschau` (Paket 3.3), sonst
+  Beispieldaten nur für belegte Reihen; ohne belegte Reihe Hinweis „Variablen zuordnen“.
+  Alte `balken` mit `optionen.energie` wandelt der Editor beim Laden um (Quellen → Reihen, max. 4, Rollenname → Name,
+  `zeitraum: heute`, `gestapelt` außer bei Ansicht „einfach“; `energie` entfällt).
+- **Energie**: Beispielpaket nur mit Feldern der belegten Rollen (Haus berechnet, wenn möglich); ohne Rolle Hinweis.
+- **Kopfzeile**: Klick auf die Kopfzeile einer Seitenvorschau (oder Seitenmenü „Kopfzeile“, Knopf in den
+  Seiteneinstellungen) öffnet das Feld „Kopfzeile“: zeigen, Seitenname, Temperatur- und Text-Variable (Suche/Ziehen),
+  Wochentag, Datum, Uhrzeit, Sekunden, WLAN. Vorschau entsprechend (Uhr jede Sekunde); Kopf aus → Raster ab y0 = 20,
+  im Editor bleibt oben eine schmale Marke „Kopfzeile aus“ zum Anklicken. Änderungen sind rückgängig machbar.
+- **Kamera**: Abschnitt mit Snapshot-Adresse, Benutzer, Passwort (Passwortfeld), Intervall Kachel (2–300 s) und
+  Vollbild (1–30 s). Vorschau: `<img>` von `<hook>?kamera=<Index>&b=<Breite>&h=<Höhe>&t=<Zeit>` – `Index` = 0-basierte
+  Position der Kachel in `kacheln` des **gespeicherten** Layouts, `b`/`h` = Kachelgröße in Display-Pixeln (Anmeldung des
+  Editors gilt). Nur wenn die Kachel so gespeichert ist (gleicher Index, gleiche Adresse/Zugangsdaten), sonst Hinweis
+  „Erst speichern“; ohne Adresse Kamerasymbol. Neu geladen im eingestellten Intervall, nur solange die Kachel im
+  Seitenbereich sichtbar und das Fenster aktiv ist; Fehler → Kamerasymbol + „kein Bild“.
+
 ## Testserver
 
 `python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW] [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]`
@@ -193,3 +222,8 @@ Alle Beispiel-Layouts haben zusätzlich die Seite „Energie & Termine“ (energ
 (Baum aus den Pfaden, plus leere Kategorie „Haus / Archiv“), `kalender` (Familie #23456, Müllabfuhr #23461),
 `verlauf` (erzeugte Kurven; Räume Hobbyraum/Vorratsraum gelten als nicht archiviert) und `vorschau` (Pakete aus den
 Werten der zugeordneten Quellen bzw. Beispieltermine) nach; `speichern` prüft `optionen` und liefert `warnungen`.
+Ab „Kacheln 3“: Seite „Diagramme“ (Balkendiagramm PV/Bezug 24 h, Liniendiagramm Außen/Wohnen 48 h, Kamera 2 × 2;
+die Seite „Energie & Termine“ behält einen alten Energie-Balken zum Testen der Umwandlung), Bibliothek mit `zaehler`
+(Profil `~Electricity`) und `archiviert`, `kopf` in `laden`/`speichern` (nur im Speicher; gespeichert nur, wenn
+mitgeschickt), `vorschau` für `balken`/`linie` (Paket 3.3 für alle Zeiträume, Achse und Legendentexte) und
+`?kamera=<Index>&b=&h=` (festes eingebettetes Test-JPEG 192 × 108; 404 ohne Kamerakachel, 502 ohne Adresse).

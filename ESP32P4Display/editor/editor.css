@@ -131,6 +131,7 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 
 .feld-label { display: block; font-size: var(--schrift-klein); color: var(--text-leise); margin: var(--abstand-m) 0 var(--abstand-xs); }
 .schalter-feld { display: inline-flex; align-items: center; gap: var(--abstand-xs); cursor: pointer; white-space: nowrap; color: var(--text-leise); }
+.schalter-feld.aus { opacity: 0.5; cursor: default; }
 
 .segment { display: inline-flex; border: 1px solid var(--linie-stark); border-radius: var(--radius); overflow: hidden; }
 .segment button { border: 0; background: var(--karte); padding: 0 var(--abstand-m); height: calc(var(--feld-hoehe) - 2px); cursor: pointer; }
@@ -218,6 +219,19 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv-kopf { position: absolute; left: 20px; right: 20px; top: 20px; padding: 10px 0; display: flex; align-items: center; justify-content: space-between; font-size: 28px; line-height: 1.219; }
 .dv-kopf-titel { flex: 1; min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .dv-kopf-info { display: flex; align-items: center; gap: 24px; white-space: nowrap; }
+.dv-kopf-text { max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.dv-kopf { cursor: pointer; border-radius: 8px; }
+.dv-kopf:hover { background: rgba(255, 255, 255, 0.06); }
+.dv-kopf.gewaehlt { outline: calc(3px * var(--inv)) solid var(--akzent); outline-offset: calc(2px * var(--inv)); }
+/* Editor-Marke bei ausgeblendeter Kopfzeile (obere 20 px, gibt es auf dem Display nicht) */
+.dv-kopf-aus {
+  position: absolute; left: 20px; right: 20px; top: 0; height: 18px; cursor: pointer;
+  border-bottom: calc(1.5px * var(--inv)) dashed rgba(255, 255, 255, 0.18);
+  font-family: var(--schrift); font-size: calc(10px * var(--inv)); line-height: 18px; text-align: center;
+  color: rgba(255, 255, 255, 0.35); overflow: hidden; white-space: nowrap;
+}
+.dv-kopf-aus:hover { color: rgba(255, 255, 255, 0.7); border-bottom-color: rgba(255, 255, 255, 0.45); }
+.dv-kopf-aus.gewaehlt { color: #fff; border-bottom: calc(2px * var(--inv)) solid var(--akzent); background: rgba(0, 205, 171, 0.18); }
 .dv-raster { position: absolute; }
 
 .dv-kachel {
@@ -258,6 +272,18 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv-kal-zeit { opacity: 0.75; line-height: 1.219; }
 .dv-kal-titel { line-height: 1.219; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .dv-kal-leer { opacity: 0.6; margin: auto; }
+/* Diagramme: Legende oben (Farbpunkt + Text) */
+.dv-legende { position: absolute; left: 16px; right: 16px; display: flex; gap: 0 1em; overflow: hidden; white-space: nowrap; line-height: 1.219; opacity: 0.9; }
+.dv-leg { display: inline-flex; align-items: center; gap: 0.35em; min-width: 0; flex: 0 1 auto; }
+.dv-leg-punkt { flex: none; width: 0.6em; height: 0.6em; border-radius: 50%; }
+.dv-leg-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Hinweis mitten in einer Spezialkachel („Variablen zuordnen“, Kamera ohne Bild) */
+.dv-hinweis { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 16px; text-align: center; opacity: 0.6; line-height: 1.219; pointer-events: none; }
+/* Kamera */
+.dv-kamera { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.dv-kamera.fehler { visibility: hidden; }
+.dv-kamera-status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; opacity: 0.6; pointer-events: none; }
+.dv-kamera-kachel .dv-titelzeile { z-index: 1; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); color: #fff; }
 /* Editor-Hinweis „Beispiel“ (gibt es auf dem Display nicht) */
 .dv-beispiel {
   position: absolute; right: calc(10px * var(--inv)); bottom: calc(8px * var(--inv)); z-index: 2;

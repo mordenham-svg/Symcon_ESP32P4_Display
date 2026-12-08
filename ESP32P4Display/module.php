@@ -12,9 +12,10 @@ declare(strict_types=1);
  *   <basis>/wert/<id>     Symcon -> Display  {"t":"21,5 °C","v":21.5,"an":true} (retained)
  *                                            zusaetzlich "f" (Farbe) / "s" (Symbol) aus Zustandsregeln
  *   <basis>/trend/<id>    Symcon -> Display  {"v":1,"h":24,"p":[48 Werte 0-1000],"min":"..","max":".."} (nicht retained)
- *   <basis>/energie/<id>  Symcon -> Display  Energie-/Balken-Pakete (docs/energie-kacheln.md 2.2)
+ *   <basis>/energie/<id>  Symcon -> Display  Energie-Pakete (docs/energie-kacheln.md 2.2)
+ *   <basis>/diagramm/<id> Symcon -> Display  Balken-/Liniendiagramm (docs/schnittstelle-kacheln-3.md 3.3, retained)
  *   <basis>/kalender/<id> Symcon -> Display  {"v":1,"ts":..,"t":[{"s","e","g","ti","o","f"}]} (retained)
- *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","zeit":1733500000} Kopfzeile (retained)
+ *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","text":"..","zeit":1733500000} Kopfzeile (retained)
  *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl
  *   <basis>/hallo         Display -> Symcon  Display ist (neu) verbunden -> alles senden
  *                                            Nutzlast {"modell":"lcd4b","version":"..."} (aeltere Firmware: leer/Text)
@@ -27,7 +28,7 @@ class ESP32P4Display extends IPSModule
     private const MQTT_TX = '{043EA491-0325-4ADD-8FC2-A30C8EEB4D3F}';
     private const WEBHOOK_CONTROL = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
 
-    /** Port der Symcon-Verwaltungskonsole / des WebServers fuer Hooks */
+    /** Standard-Port der Symcon-Verwaltungskonsole / des WebServers fuer Hooks (Eigenschaft "WebPort") */
     private const SYMCON_PORT = 3777;
 
     /**
@@ -56,7 +57,8 @@ class ESP32P4Display extends IPSModule
     private const RASTER_MAX = 8;
     private const MAX_TEXT = 47;
     private const MAX_SYMBOL = 63;
-    private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'kalender'];
+    private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'linie',
+        'kalender', 'kamera'];
 
     /** Archive Control (Kerninstanz) und Modul "Kalender" (Ordner Kalender/) */
     private const ARCHIV_MODUL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
@@ -71,9 +73,33 @@ class ESP32P4Display extends IPSModule
     private const ENERGIE_ROLLEN = ['pv', 'netz', 'netz_bezug', 'netz_einsp', 'akku', 'akku_laden', 'akku_entladen',
         'akku_soc', 'haus', 'gas', 'wasser', 'quelle1', 'quelle2', 'quelle3', 'quelle4'];
     private const ENERGIE_ARTEN = ['leistung', 'zaehler', 'wert'];
-    /** Rollen der gestapelten Balken: Rolle der Quelle => Feld im Paket */
-    private const BALKEN_STROM = ['netz_bezug' => 'bezug', 'pv' => 'pv', 'akku_entladen' => 'entl',
-        'netz_einsp' => 'einsp', 'akku_laden' => 'laden'];
+    /** Rollen, aus denen sich "haus" berechnen laesst (Energiefluss) */
+    private const HAUS_AUS = ['pv', 'netz', 'netz_bezug', 'netz_einsp', 'akku', 'akku_laden', 'akku_entladen'];
+    /** Anzeigenamen der Energie-Rollen (Umwandlung alter Balken-Kacheln, docs/schnittstelle-kacheln-3.md 1) */
+    private const ROLLEN_NAMEN = ['pv' => 'PV', 'netz' => 'Netz', 'netz_bezug' => 'Bezug', 'netz_einsp' => 'Einspeisung',
+        'akku' => 'Akku', 'akku_laden' => 'Akku laden', 'akku_entladen' => 'Akku entladen', 'akku_soc' => 'Akku-Stand',
+        'haus' => 'Haus', 'gas' => 'Gas', 'wasser' => 'Wasser', 'quelle1' => 'Quelle 1', 'quelle2' => 'Quelle 2',
+        'quelle3' => 'Quelle 3', 'quelle4' => 'Quelle 4'];
+
+    /** Diagramme balken/linie (docs/schnittstelle-kacheln-3.md 3) */
+    private const MAX_REIHEN = 4;
+    private const DIAGRAMM_ARTEN = ['zaehler', 'wert'];
+    private const DIAGRAMM_FARBEN = [0xF2B33D, 0x3B82F6, 0x2DD4BF, 0xA855F7];
+    /** Raster je Typ und Zeitraum: [Anzahl, Intervall in s] (3.2) */
+    private const DIAGRAMM_RASTER = [
+        'balken' => ['6h' => [24, 900], 'heute' => [24, 3600], '24h' => [24, 3600], '48h' => [48, 3600],
+            '7d' => [7, 86400], '30d' => [30, 86400]],
+        'linie'  => ['6h' => [72, 300], 'heute' => [96, 900], '24h' => [96, 900], '48h' => [96, 1800],
+            '7d' => [84, 7200], '30d' => [90, 28800]],
+    ];
+
+    /** Kamera (docs/schnittstelle-kacheln-3.md 5) */
+    private const KAMERA_MAX = 1280;
+    private const KAMERA_MAX_BYTES = 8 * 1024 * 1024;
+
+    /** Kopfzeile: Schalter mit Standardwert (docs/schnittstelle-kacheln-3.md 4) */
+    private const KOPF_SCHALTER = ['zeigen' => true, 'titel' => true, 'uhr' => true, 'sekunden' => false,
+        'datum' => false, 'wochentag' => false, 'wlan' => true];
 
     public function Create()
     {
@@ -89,7 +115,11 @@ class ESP32P4Display extends IPSModule
         $this->RegisterPropertyInteger('HelligkeitAn', 100);
         $this->RegisterPropertyInteger('HelligkeitRuhe', 0);
         $this->RegisterPropertyInteger('Radarweite', 150);
+        // alte Eigenschaft (nur noch fuer die Migration gelesen, nicht mehr im Formular)
         $this->RegisterPropertyInteger('KopfTemperatur', 0);
+        // Kopfzeile als JSON (leer = Migration aus KopfTemperatur), siehe kopf()
+        $this->RegisterPropertyString('Kopf', '');
+        $this->RegisterPropertyInteger('WebPort', self::SYMCON_PORT);
         $this->RegisterPropertyString('Seiten', json_encode([
             ['Name' => 'Start', 'Spalten' => 2, 'Zeilen' => 3]
         ]));
@@ -99,6 +129,8 @@ class ESP32P4Display extends IPSModule
         $this->RegisterAttributeString('Beobachtet', '[]');
         // zuletzt vom Display (Topic "hallo") gemeldet: {"modell":"","version":"","zeit":0}
         $this->RegisterAttributeString('DisplayGemeldet', '{}');
+        // Token fuer den Kamera-Bildabruf ohne Basic-Auth (32 Hex-Zeichen, einmal erzeugt)
+        $this->RegisterAttributeString('KameraToken', '');
 
         $this->RegisterVariableBoolean('Online', 'Online', '', 1);
         $this->RegisterVariableBoolean('Anwesenheit', 'Anwesenheit', '~Presence', 2);
@@ -131,12 +163,13 @@ class ESP32P4Display extends IPSModule
         // Variablen beobachten, damit Änderungen sofort ans Display gehen:
         // Kachel-Variablen, Kopfzeile, Energie-Quellen, "LetzteAktualisierung" der Kalender-Instanzen
         $beobachtet = [];
-        $vids = [$this->ReadPropertyInteger('KopfTemperatur')];
+        $kopf = $this->kopf();
+        $vids = [$kopf['temperatur'], $kopf['text']];
         foreach ($this->kacheln() as $k) {
             $vids[] = (int) ($k['Variable'] ?? 0);
             $typ = (string) ($k['Typ'] ?? '');
             $o = $this->optionen($k);
-            if ($typ === 'energie' || $typ === 'balken') {
+            if ($typ === 'energie') {
                 foreach ($this->quellen($o) as $q) {
                     $vids[] = $q['vid'];
                 }
@@ -199,7 +232,8 @@ class ESP32P4Display extends IPSModule
             return;
         }
         $SenderID = (int) $SenderID;
-        if ($SenderID === $this->ReadPropertyInteger('KopfTemperatur')) {
+        $kopf = $this->kopf();
+        if ($SenderID === $kopf['temperatur'] || $SenderID === $kopf['text']) {
             $this->kopfSenden();
         }
         $energieOffen = [];
@@ -305,6 +339,7 @@ class ESP32P4Display extends IPSModule
                 'hell_ruhe' => $this->ReadPropertyInteger('HelligkeitRuhe'),
                 'radar_cm'  => $this->ReadPropertyInteger('Radarweite'),
             ],
+            'kopf'        => $this->kopfKonfig(),
             'seiten'      => $seiten,
             'kacheln'     => $kacheln,
         ];
@@ -576,15 +611,61 @@ class ESP32P4Display extends IPSModule
         return (string) $wert !== '';
     }
 
-    /** Kopfzeile: Temperatur und Uhrzeit (Rueckfall, falls das Display keinen Zeitserver erreicht). */
+    /**
+     * Kopfzeilen-Einstellungen (Eigenschaft "Kopf", docs/schnittstelle-kacheln-3.md 4.1).
+     * Fehlt "Kopf" (leer/ungueltig): Migration aus der alten Eigenschaft "KopfTemperatur".
+     */
+    private function kopf(): array
+    {
+        $roh = json_decode($this->ReadPropertyString('Kopf'), true);
+        $erg = self::KOPF_SCHALTER;
+        if (!is_array($roh)) {
+            $erg['temperatur'] = max(0, $this->ReadPropertyInteger('KopfTemperatur'));
+            $erg['text'] = 0;
+            return $erg;
+        }
+        foreach (self::KOPF_SCHALTER as $feld => $standard) {
+            if (array_key_exists($feld, $roh) && is_scalar($roh[$feld])) {
+                $erg[$feld] = (bool) $roh[$feld];
+            }
+        }
+        foreach (['temperatur', 'text'] as $feld) {
+            $erg[$feld] = isset($roh[$feld]) && is_numeric($roh[$feld]) ? max(0, (int) $roh[$feld]) : 0;
+        }
+        return $erg;
+    }
+
+    /** Kopfzeile in <topic>/config: Schalter als 1/0 (4.2). */
+    private function kopfKonfig(): array
+    {
+        $k = $this->kopf();
+        return [
+            'zeigen' => $k['zeigen'] ? 1 : 0,
+            'titel'  => $k['titel'] ? 1 : 0,
+            'temp'   => $k['temperatur'] > 0 ? 1 : 0,
+            'uhr'    => $k['uhr'] ? 1 : 0,
+            'sek'    => $k['sekunden'] ? 1 : 0,
+            'datum'  => $k['datum'] ? 1 : 0,
+            'wtag'   => $k['wochentag'] ? 1 : 0,
+            'wlan'   => $k['wlan'] ? 1 : 0,
+            'text'   => $k['text'] > 0 ? 1 : 0,
+        ];
+    }
+
+    /** Kopfzeile: Temperatur, freier Text und Uhrzeit (Rueckfall, falls das Display keinen Zeitserver erreicht). */
     private function kopfSenden(): void
     {
-        $vid = $this->ReadPropertyInteger('KopfTemperatur');
+        $kopf = $this->kopf();
+        $vid = $kopf['temperatur'];
         $daten = [
-            'temp' => ($vid > 0 && IPS_VariableExists($vid)) ? GetValueFormatted($vid) : '',
-            'zeit' => time(),
+            'temp' => ($vid > 0 && IPS_VariableExists($vid)) ? $this->formatiert($vid) : '',
         ];
-        $this->veroeffentlichen('kopf', json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $tid = $kopf['text'];
+        if ($tid > 0 && IPS_VariableExists($tid)) {
+            $daten['text'] = $this->formatiert($tid);
+        }
+        $daten['zeit'] = time();
+        $this->veroeffentlichen('kopf', (string) json_encode($daten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
     private function aktion(int $id, string $payload): void
@@ -725,7 +806,7 @@ class ESP32P4Display extends IPSModule
         return is_array($o) ? $o : [];
     }
 
-    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, balken, kalender. */
+    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera. */
     private function konfigZusatz(array $eintrag, array $k): array
     {
         $o = $this->optionen($k);
@@ -744,12 +825,13 @@ class ESP32P4Display extends IPSModule
             $eintrag['tap'] = true;
         }
 
-        $e = is_array($o['energie'] ?? null) ? $o['energie'] : [];
-        $quellen = $this->quellen($o);
         if ($typ === 'energie') {
+            $e = is_array($o['energie'] ?? null) ? $o['energie'] : [];
+            $quellen = $this->quellen($o);
+            // nur belegte Rollen (docs/schnittstelle-kacheln-3.md 2); Haus auch, wenn berechenbar
             $rollen = [];
             foreach ($quellen as $rolle => $q) {
-                if ($q['vid'] <= 0 && $rolle !== 'haus') {
+                if ($q['vid'] <= 0) {
                     continue;
                 }
                 $r = ['r' => $rolle, 'f' => $q['farbe']];
@@ -758,42 +840,61 @@ class ESP32P4Display extends IPSModule
                 }
                 $rollen[] = $r;
             }
-            // Haus wird berechnet, wenn keine Haus-Variable zugeordnet ist
-            if (!isset($quellen['haus'])) {
-                foreach (['pv', 'netz', 'netz_bezug', 'akku'] as $rolle) {
-                    if (isset($quellen[$rolle]) && $quellen[$rolle]['vid'] > 0) {
-                        $rollen[] = ['r' => 'haus', 'f' => -1];
-                        break;
-                    }
+            if ($this->hausErgaenzen($quellen)) {
+                $h = $quellen['haus'] ?? null;
+                $r = ['r' => 'haus', 'f' => $h !== null ? $h['farbe'] : -1];
+                if ($h !== null && $h['name'] !== '') {
+                    $r['n'] = $h['name'];
                 }
+                $rollen[] = $r;
             }
             $eintrag['energie'] = [
                 'modus'      => ($e['modus'] ?? '') === 'tag' ? 'tag' : 'leistung',
                 'umschalten' => !empty($e['umschalten']),
                 'rollen'     => $rollen,
             ];
-        } elseif ($typ === 'balken') {
-            $ansicht = ($e['ansicht'] ?? '') === 'einfach' ? 'einfach' : 'strom';
-            $rollen = [];
-            foreach ($this->balkenZuordnung($quellen, $ansicht) as $z) {
-                $q = $quellen[$z['quelle']];
-                // abgeleitete Reihen (z. B. Einspeisung aus "netz") bekommen die Standardfarbe
-                $direkt = $z['quelle'] === $z['rolle'];
-                $r = ['r' => $z['rolle'], 'f' => $direkt ? $q['farbe'] : -1];
-                if ($direkt && $q['name'] !== '') {
-                    $r['n'] = $q['name'];
-                }
-                $rollen[] = $r;
+        } elseif ($typ === 'balken' || $typ === 'linie') {
+            $d = $this->diagrammOptionen($k);
+            $reihen = [];
+            foreach ($this->diagrammBelegt($d) as $r) {
+                $reihen[] = ['n' => $r['name'], 'f' => $r['farbe']];
             }
-            $eintrag['balken'] = ['ansicht' => $ansicht, 'rollen' => $rollen];
+            $eintrag['diagramm'] = [
+                'art'       => $typ,
+                'gestapelt' => $typ === 'balken' && $d['gestapelt'],
+                'legende'   => $d['legende'],
+                'reihen'    => $reihen,
+            ];
         } elseif ($typ === 'kalender') {
             $kal = is_array($o['kalender'] ?? null) ? $o['kalender'] : [];
             $eintrag['kalender'] = ['max' => max(1, min(20, (int) ($kal['max'] ?? 6)))];
+        } elseif ($typ === 'kamera') {
+            $kam = $this->kameraOptionen($o);
+            $eintrag['kamera'] = [
+                'pfad'      => $this->hookPfad() . '?kamera=' . (int) $eintrag['id'] . '&k=' . $this->kameraToken(),
+                'port'      => $this->webPort(),
+                'intervall' => $kam['intervall'],
+                'voll'      => $kam['vollbild_intervall'],
+            ];
         }
         return $eintrag;
     }
 
-    /** Trend, Energie/Balken und Kalender einer Kachel senden (nach config bzw. per Timer). */
+    /** Berechnetes Haus ergaenzen? Nur ohne Haus-Variable und wenn aus belegten Rollen berechenbar (kacheln-3 Abschn. 2). */
+    private function hausErgaenzen(array $quellen): bool
+    {
+        if (isset($quellen['haus']) && $quellen['haus']['vid'] > 0) {
+            return false;   // schon als belegte Rolle enthalten
+        }
+        foreach (self::HAUS_AUS as $rolle) {
+            if (isset($quellen[$rolle]) && $quellen[$rolle]['vid'] > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Trend, Energie, Diagramm und Kalender einer Kachel senden (nach config bzw. per Timer). */
     private function zusatzSenden(int $id, array $k, bool $erzwingen): void
     {
         $this->trendSenden($id, $k, $erzwingen);
@@ -802,7 +903,8 @@ class ESP32P4Display extends IPSModule
                 $this->energieSenden($id, $k, $erzwingen);
                 break;
             case 'balken':
-                $this->balkenSenden($id, $k, $erzwingen);
+            case 'linie':
+                $this->diagrammSenden($id, $k, $erzwingen);
                 break;
             case 'kalender':
                 $this->kalenderSenden($id, $k);
@@ -833,7 +935,8 @@ class ESP32P4Display extends IPSModule
             $typ = (string) ($k['Typ'] ?? '');
             $o = $this->optionen($k);
             $trend = is_array($o['trend'] ?? null) ? (int) ($o['trend']['stunden'] ?? 0) : 0;
-            if (($trend > 0 && (int) ($k['Variable'] ?? 0) > 0) || $typ === 'energie' || $typ === 'balken') {
+            if (($trend > 0 && (int) ($k['Variable'] ?? 0) > 0) || $typ === 'energie' || $typ === 'balken'
+                || $typ === 'linie') {
                 $takt5 = true;
             }
             if ($typ === 'kalender') {
@@ -845,7 +948,7 @@ class ESP32P4Display extends IPSModule
         $this->SetTimerInterval('EnergieTakt', 0);
     }
 
-    /** Alle 5 min: Trends (nur geaenderte), Balken, Energie im Modus "tag". */
+    /** Alle 5 min: Trends (nur geaenderte), Diagramme, Energie im Modus "tag". */
     private function takt5(): void
     {
         $this->SetTimerInterval('Takt5', $this->bisTakt5());
@@ -855,8 +958,8 @@ class ESP32P4Display extends IPSModule
         foreach ($this->kacheln() as $id => $k) {
             $this->trendSenden($id, $k, false);
             $typ = (string) ($k['Typ'] ?? '');
-            if ($typ === 'balken') {
-                $this->balkenSenden($id, $k, false);
+            if ($typ === 'balken' || $typ === 'linie') {
+                $this->diagrammSenden($id, $k, false);
             } elseif ($typ === 'energie' && $this->energieModus($id, $k) === 'tag') {
                 $this->energieSenden($id, $k, false);
             }
@@ -1364,7 +1467,7 @@ class ESP32P4Display extends IPSModule
             $laden = $this->tagWert($q, 'akku_laden', 'pos', $c) ?? $this->tagWert($q, 'akku', 'neg', $c);
             $entl = $this->tagWert($q, 'akku_entladen', 'pos', $c) ?? $this->tagWert($q, 'akku', 'pos', $c);
             $haus = $this->tagWert($q, 'haus', 'pos', $c);
-            if ($haus === null && ($pv !== null || $bezug !== null)) {
+            if ($haus === null && ($pv !== null || $bezug !== null || $einsp !== null || $laden !== null || $entl !== null)) {
                 $haus = max(0.0, ($bezug ?? 0.0) + ($pv ?? 0.0) - ($einsp ?? 0.0) + ($entl ?? 0.0) - ($laden ?? 0.0));
             }
             $gas = $this->tagWert($q, 'gas', 'pos', $c);
@@ -1420,69 +1523,6 @@ class ESP32P4Display extends IPSModule
             $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + $akkuEntl) / $haus * 100))) : 0;
             $p['r'] = [$rund(max(0.0, $netz ?? 0.0)), $rund($pvDirekt), $rund($akkuEntl)];
         }
-        return $p;
-    }
-
-    /**
-     * Zuordnung Paketfeld => ['quelle' => Rolle der Quelle, 'teil' => 'pos'|'neg', 'rolle' => Rolle fuer config].
-     * strom: bezug/pv/entl/einsp/laden (Rueckfall aus vorzeichenbehafteten "netz"/"akku"); einfach: "w".
-     */
-    private function balkenZuordnung(array $quellen, string $ansicht): array
-    {
-        $hat = fn (string $r): bool => isset($quellen[$r]) && $quellen[$r]['vid'] > 0 && $quellen[$r]['art'] !== 'wert';
-        $z = [];
-        if ($ansicht === 'einfach') {
-            $kandidaten = array_unique(array_merge(['gas', 'wasser'], array_keys($quellen)));
-            foreach ($kandidaten as $r) {
-                if ($hat($r)) {
-                    $z['w'] = ['quelle' => $r, 'teil' => 'pos', 'rolle' => $r];
-                    break;
-                }
-            }
-            return $z;
-        }
-        $rueckfall = [
-            'bezug' => ['netz', 'pos'],
-            'pv'    => null,
-            'entl'  => ['akku', 'pos'],
-            'einsp' => ['netz', 'neg'],
-            'laden' => ['akku', 'neg'],
-        ];
-        foreach (self::BALKEN_STROM as $rolle => $feld) {
-            if ($hat($rolle)) {
-                $z[$feld] = ['quelle' => $rolle, 'teil' => 'pos', 'rolle' => $rolle];
-            } elseif ($rueckfall[$feld] !== null && $hat($rueckfall[$feld][0])) {
-                $z[$feld] = ['quelle' => $rueckfall[$feld][0], 'teil' => $rueckfall[$feld][1], 'rolle' => $rolle];
-            }
-        }
-        return $z;
-    }
-
-    /** Paket fuer Typ "balken" (energie-kacheln.md 2.2); sum = Hausverbrauch (strom) bzw. Summe (einfach). */
-    private function balkenPaket(array $k): array
-    {
-        $o = $this->optionen($k);
-        $e = is_array($o['energie'] ?? null) ? $o['energie'] : [];
-        $ansicht = ($e['ansicht'] ?? '') === 'einfach' ? 'einfach' : 'strom';
-        $q = $this->quellen($o);
-        $n = (int) date('G') + 1;
-        $p = ['v' => 1, 't0' => (int) strtotime('today 00:00'), 'n' => $n];
-        $c = [];
-        $summe = 0;
-        foreach ($this->balkenZuordnung($q, $ansicht) as $feld => $z) {
-            $r = $this->reihe($q, $z['quelle'], $c);
-            if ($r === null) {
-                continue;
-            }
-            $werte = [];
-            for ($i = 0; $i < $n; $i++) {
-                $werte[] = (int) round($r[$z['teil']][$i] ?? 0.0);
-            }
-            $p[$feld] = $werte;
-            $s = (int) array_sum($werte);
-            $summe += ($feld === 'einsp' || $feld === 'laden') ? -$s : $s;
-        }
-        $p['sum'] = max(0, $summe);
         return $p;
     }
 
@@ -1544,16 +1584,643 @@ class ESP32P4Display extends IPSModule
         $this->veroeffentlichen('energie/' . $id, $json, $modus === 'tag');
     }
 
-    /** <topic>/energie/<id> fuer Typ "balken" (retained, nur bei Aenderung). */
-    private function balkenSenden(int $id, array $k, bool $erzwingen): void
+    // ---- Diagramme balken/linie (docs/schnittstelle-kacheln-3.md 3) -----
+
+    /** Archiv-Status einer Variable: [archiviert, Aggregation "Zaehler"] (Archiv-ID vom Aufrufer). */
+    private function archivStatus(int $archiv, int $vid): array
     {
-        $json = (string) json_encode($this->balkenPaket($k), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $hash = md5($json);
-        if (!$erzwingen && $this->GetBuffer('Balken_' . $id) === $hash) {
+        if ($archiv <= 0 || $vid <= 0 || !IPS_VariableExists($vid)) {
+            return [false, false];
+        }
+        try {
+            $archiviert = (bool) @AC_GetLoggingStatus($archiv, $vid);
+            $zaehler = $archiviert && (int) @AC_GetAggregationType($archiv, $vid) === 1;
+        } catch (Throwable $e) {
+            return [false, false];
+        }
+        return [$archiviert, $zaehler];
+    }
+
+    /** Alte Balken-Kachel (optionen.energie): Quellen -> Reihen (max. 4, nur belegte), Rolle -> Name. */
+    private function diagrammAusEnergie(array $e): array
+    {
+        $reihen = [];
+        foreach ($this->quellen(['energie' => $e]) as $rolle => $q) {
+            if ($q['vid'] <= 0) {
+                continue;
+            }
+            if (count($reihen) >= self::MAX_REIHEN) {
+                break;
+            }
+            $reihen[] = [
+                'variable' => $q['vid'],
+                'name'     => $q['name'] !== '' ? $q['name'] : (self::ROLLEN_NAMEN[$rolle] ?? (string) $rolle),
+                'farbe'    => $q['farbe'],
+                'art'      => $q['art'] === 'zaehler' ? 'zaehler' : 'wert',
+            ];
+        }
+        return [
+            'zeitraum'  => 'heute',
+            'gestapelt' => ($e['ansicht'] ?? 'strom') !== 'einfach' && count($reihen) > 1,
+            'legende'   => true,
+            'reihen'    => $reihen,
+        ];
+    }
+
+    /** Optionen einer Kachel; alte Balken-Kacheln mit optionen.energie bekommen optionen.diagramm. */
+    private function optionenMigriert(array $k): array
+    {
+        $o = $this->optionen($k);
+        if ((string) ($k['Typ'] ?? '') === 'balken' && !is_array($o['diagramm'] ?? null) && is_array($o['energie'] ?? null)) {
+            $o['diagramm'] = $this->diagrammAusEnergie($o['energie']);
+            unset($o['energie']);
+        }
+        return $o;
+    }
+
+    /**
+     * optionen.diagramm einer Kachel, normalisiert (tolerant; beim Speichern schon geprueft):
+     * ['zeitraum', 'gestapelt', 'legende', 'reihen' => [['variable', 'name', 'farbe', 'art'], ...]]
+     */
+    private function diagrammOptionen(array $k): array
+    {
+        $o = $this->optionenMigriert($k);
+        $d = is_array($o['diagramm'] ?? null) ? $o['diagramm'] : [];
+        $typ = (string) ($k['Typ'] ?? 'balken');
+        $zeitraum = is_string($d['zeitraum'] ?? null) && isset(self::DIAGRAMM_RASTER['balken'][$d['zeitraum']])
+            ? $d['zeitraum'] : '24h';
+        $reihen = [];
+        foreach (is_array($d['reihen'] ?? null) ? array_values($d['reihen']) : [] as $r) {
+            if (count($reihen) >= self::MAX_REIHEN) {
+                break;
+            }
+            if (!is_array($r)) {
+                $r = [];   // Platz behalten (Standardfarbe nach Position)
+            }
+            $farbe = isset($r['farbe']) && is_numeric($r['farbe']) ? (int) $r['farbe'] : -1;
+            $reihen[] = [
+                'variable' => isset($r['variable']) && is_numeric($r['variable']) ? max(0, (int) $r['variable']) : 0,
+                'name'     => is_string($r['name'] ?? null) ? $r['name'] : '',
+                'farbe'    => $farbe < 0 ? -1 : ($farbe & 0xFFFFFF),
+                'art'      => in_array($r['art'] ?? null, self::DIAGRAMM_ARTEN, true) ? (string) $r['art'] : 'wert',
+            ];
+        }
+        return [
+            'zeitraum'  => $zeitraum,
+            'gestapelt' => $typ === 'balken' && !empty($d['gestapelt']),
+            'legende'   => !array_key_exists('legende', $d) || !empty($d['legende']),
+            'reihen'    => $reihen,
+        ];
+    }
+
+    /** Belegte Reihen (Variable > 0) mit aufgeloestem Namen (leer -> Variablenname) und Farbe (-1 -> Standard Nr. i). */
+    private function diagrammBelegt(array $d): array
+    {
+        $erg = [];
+        foreach ($d['reihen'] as $i => $r) {
+            $vid = (int) $r['variable'];
+            if ($vid <= 0) {
+                continue;
+            }
+            $name = trim((string) $r['name']);
+            if ($name === '') {
+                $name = IPS_ObjectExists($vid) ? IPS_GetName($vid) : 'Reihe ' . ($i + 1);
+            }
+            $erg[] = [
+                'vid'   => $vid,
+                'name'  => mb_substr($name, 0, self::MAX_TEXT, 'UTF-8'),
+                'farbe' => $r['farbe'] >= 0 ? (int) $r['farbe'] : self::DIAGRAMM_FARBEN[$i % count(self::DIAGRAMM_FARBEN)],
+                'art'   => $r['art'],
+            ];
+        }
+        return $erg;
+    }
+
+    /** Raster (3.2) zum Zeitpunkt $jetzt: ['t0', 'dt', 'n', 'tage' (Tagesraster), 'jetzt' (laufendes Intervall)]. */
+    private function diagrammRaster(string $typ, string $zeitraum, int $jetzt): array
+    {
+        $tabelle = self::DIAGRAMM_RASTER[$typ === 'linie' ? 'linie' : 'balken'];
+        [$n, $dt] = $tabelle[$zeitraum] ?? $tabelle['24h'];
+        $heute0 = (int) strtotime('today', $jetzt);
+        if ($zeitraum === 'heute') {
+            $t0 = $heute0;
+        } elseif ($dt >= 7200) {
+            // 7d/30d: ganze Kalendertage bis einschliesslich heute
+            $tage = (int) round($n * $dt / 86400);
+            $t0 = (int) strtotime('-' . ($tage - 1) . ' days', $heute0);
+        } else {
+            // gleitend: das laufende Intervall ist das letzte
+            $t0 = intdiv($jetzt, $dt) * $dt - ($n - 1) * $dt;
+        }
+        $raster = ['t0' => $t0, 'dt' => $dt, 'n' => $n, 'tage' => $dt === 86400];
+        $raster['jetzt'] = max(0, min($n - 1, $this->diagrammIndex($raster, $jetzt)));
+        return $raster;
+    }
+
+    /** Intervall-Index eines Zeitpunkts (Tagesraster nach Kalendertagen, damit sommerzeitfest). */
+    private function diagrammIndex(array $raster, int $ts): int
+    {
+        if ($raster['tage']) {
+            return (int) floor(((int) strtotime('today', $ts) - $raster['t0'] + 43200) / 86400);
+        }
+        return (int) floor(($ts - $raster['t0']) / $raster['dt']);
+    }
+
+    /** Archiv-Stufe fuer AC_GetAggregatedValues: 1 = Tag, 0 = Stunde, 5 = 5 Minuten (15/30 min daraus zusammengefasst). */
+    private function diagrammStufe(int $dt): int
+    {
+        if ($dt >= 86400) {
+            return 1;
+        }
+        return $dt >= 3600 ? 0 : 5;
+    }
+
+    /**
+     * Werte einer Reihe je Intervall (Index 0 .. laufendes Intervall; null = keine Daten), Einheit der Variable.
+     * zaehler: Verbrauch je Intervall (Aggregation Zaehler: Avg = Zuwachs; sonst Max minus Stand davor),
+     * wert: zeitgewichteter Mittelwert je Intervall.
+     */
+    private function diagrammWerte(array $reihe, array $raster, int $archiv, int $jetzt): array
+    {
+        $anzahl = $raster['jetzt'] + 1;
+        $w = array_fill(0, $anzahl, null);
+        $vid = (int) $reihe['vid'];
+        [$archiviert, $istZaehler] = $this->archivStatus($archiv, $vid);
+        if (!$archiviert) {
+            return $w;
+        }
+        $t0 = (int) $raster['t0'];
+        try {
+            $daten = AC_GetAggregatedValues($archiv, $vid, $this->diagrammStufe((int) $raster['dt']), $t0, $jetzt, 0);
+        } catch (Throwable $e) {
+            $this->SendDebug('Diagramm', 'Archiv ' . $vid . ': ' . $e->getMessage(), 0);
+            return $w;
+        }
+        if (!is_array($daten)) {
+            return $w;
+        }
+        // aelteste zuerst
+        usort($daten, function ($a, $b): int {
+            $ta = is_array($a) ? (int) ($a['TimeStamp'] ?? 0) : 0;
+            $tb = is_array($b) ? (int) ($b['TimeStamp'] ?? 0) : 0;
+            return $ta <=> $tb;
+        });
+
+        if ($reihe['art'] === 'zaehler') {
+            $vorher = null;
+            if (!$istZaehler) {
+                try {
+                    $letzte = AC_GetLoggedValues($archiv, $vid, 0, $t0 - 1, 1);
+                    if (is_array($letzte) && isset($letzte[0]['Value']) && is_numeric($letzte[0]['Value'])) {
+                        $vorher = (float) $letzte[0]['Value'];
+                    }
+                } catch (Throwable $e) {
+                    $vorher = null;
+                }
+            }
+            foreach ($daten as $s) {
+                if (!is_array($s) || !isset($s['TimeStamp'])) {
+                    continue;
+                }
+                if ($istZaehler) {
+                    $d = (float) ($s['Avg'] ?? 0);
+                } else {
+                    $max = (float) ($s['Max'] ?? 0);
+                    if ($vorher === null) {
+                        $vorher = (float) ($s['Min'] ?? $max);
+                    }
+                    $d = max(0.0, $max - $vorher);   // Zaehlertausch: kein negativer Verbrauch
+                    $vorher = $max;
+                }
+                $i = $this->diagrammIndex($raster, (int) $s['TimeStamp']);
+                if ($i < 0 || $i >= $anzahl || !is_finite($d)) {
+                    continue;
+                }
+                $w[$i] = ($w[$i] ?? 0.0) + $d;
+            }
+        } else {
+            $summe = array_fill(0, $anzahl, 0.0);
+            $dauer = array_fill(0, $anzahl, 0.0);
+            foreach ($daten as $s) {
+                if (!is_array($s) || !isset($s['TimeStamp'], $s['Avg']) || !is_numeric($s['Avg'])) {
+                    continue;
+                }
+                $i = $this->diagrammIndex($raster, (int) $s['TimeStamp']);
+                $avg = (float) $s['Avg'];
+                if ($i < 0 || $i >= $anzahl || !is_finite($avg)) {
+                    continue;
+                }
+                $g = (float) ($s['Duration'] ?? 0);
+                if ($g <= 0) {
+                    $g = 1.0;
+                }
+                $summe[$i] += $avg * $g;
+                $dauer[$i] += $g;
+            }
+            for ($i = 0; $i < $anzahl; $i++) {
+                if ($dauer[$i] > 0) {
+                    $w[$i] = $summe[$i] / $dauer[$i];
+                }
+            }
+        }
+        foreach ($w as $i => $x) {
+            if ($x !== null) {
+                $w[$i] = is_finite($x) ? round($x, 3) : null;
+            }
+        }
+        return $w;
+    }
+
+    /** Zahl fuer Legendentexte: ab 100 ohne, ab 1 mit einer, sonst zwei Nachkommastellen. */
+    private function zahlKurz(float $w): string
+    {
+        $a = abs($w);
+        $stellen = ($a >= 100 || $a == 0.0) ? 0 : ($a >= 1 ? 1 : 2);
+        return number_format($w, $stellen, ',', '.');
+    }
+
+    /** Y-Achse mit schoener Teilung (1/2/5 x 10^k, 3-5 Beschriftungen); letzte Beschriftung mit Einheit. */
+    private function diagrammAchse(float $min, float $max, string $einheit): array
+    {
+        if (!is_finite($min) || !is_finite($max) || $min > $max) {
+            $min = 0.0;
+            $max = 1.0;
+        }
+        if ($max - $min < 1e-9) {
+            if (abs($max) < 1e-9) {
+                $min = 0.0;
+                $max = 1.0;
+            } else {
+                $d = abs($max) * 0.1;
+                $min -= $d;
+                $max += $d;
+            }
+        }
+        $spanne = $max - $min;
+        $basis = (int) floor(log10($spanne / 4));
+        $schritt = 0.0;
+        for ($e = $basis - 1; $e <= $basis + 2 && $schritt <= 0; $e++) {
+            foreach ([1, 2, 5] as $m) {
+                $s = $m * pow(10, $e);
+                if (ceil($max / $s - 1e-9) - floor($min / $s + 1e-9) <= 4) {
+                    $schritt = (float) $s;
+                    break;
+                }
+            }
+        }
+        if ($schritt <= 0) {
+            $schritt = $spanne / 4;
+        }
+        $a = (int) floor($min / $schritt + 1e-9);
+        $b = (int) ceil($max / $schritt - 1e-9);
+        if ($b - $a < 2) {
+            $b = $a + 2;
+        }
+        $stellen = $schritt >= 1 ? 0 : (int) min(6, ceil(-log10($schritt) - 1e-9));
+        $txt = [];
+        for ($i = $a; $i <= $b; $i++) {
+            $v = $i * $schritt;
+            if (abs($v) < $schritt * 1e-6) {
+                $v = 0.0;
+            }
+            $t = number_format($v, $stellen, ',', '.');
+            if ($i === $b && $einheit !== '') {
+                $t .= ' ' . $einheit;
+            }
+            $txt[] = $t;
+        }
+        return [
+            'min' => $this->zahlAusgabe(round($a * $schritt, 6)),
+            'max' => $this->zahlAusgabe(round($b * $schritt, 6)),
+            'txt' => $txt,
+        ];
+    }
+
+    /** Paket <topic>/diagramm/<id> (3.3) fuer Typ balken/linie aus normalisierten Diagramm-Optionen. */
+    private function diagrammPaket(string $typ, array $d): array
+    {
+        $jetzt = time();
+        $raster = $this->diagrammRaster($typ, (string) $d['zeitraum'], $jetzt);
+        $archiv = $this->archivID();
+        $r = [];
+        $lg = [];
+        $einheiten = [];
+        $alle = [];
+        foreach ($this->diagrammBelegt($d) as $reihe) {
+            $w = $this->diagrammWerte($reihe, $raster, $archiv, $jetzt);
+            $e = '';
+            $vorhanden = IPS_VariableExists($reihe['vid']);
+            if ($vorhanden) {
+                try {
+                    $e = trim((string) $this->variablenInfo($reihe['vid'])['suffix']);
+                } catch (Throwable $ex) {
+                    $e = '';
+                }
+            }
+            $r[] = ['w' => $w, 'e' => $e];
+            $einheiten[$e] = true;
+            $alle[] = $w;
+            // Legende: Zaehler -> Summe im Zeitraum, Wert -> aktueller Wert
+            $text = $reihe['name'];
+            if ($reihe['art'] === 'zaehler') {
+                $werte = array_filter($w, fn ($x): bool => $x !== null);
+                if (count($werte) > 0) {
+                    $text .= ' ' . $this->zahlKurz((float) array_sum($werte)) . ($e !== '' ? ' ' . $e : '');
+                }
+            } elseif ($vorhanden) {
+                $text .= ' ' . $this->formatiert($reihe['vid']);
+            }
+            $lg[] = $text;
+        }
+
+        // Achse: gestapelt -> Summen je Intervall (positiv/negativ getrennt), sonst alle Einzelwerte
+        $min = null;
+        $max = null;
+        if ($typ === 'balken' && $d['gestapelt']) {
+            for ($i = 0; $i <= $raster['jetzt']; $i++) {
+                $pos = 0.0;
+                $neg = 0.0;
+                foreach ($alle as $w) {
+                    $x = $w[$i] ?? null;
+                    if ($x === null) {
+                        continue;
+                    }
+                    if ($x >= 0) {
+                        $pos += $x;
+                    } else {
+                        $neg += $x;
+                    }
+                }
+                $min = $min === null ? $neg : min($min, $neg);
+                $max = $max === null ? $pos : max($max, $pos);
+            }
+        } else {
+            foreach ($alle as $w) {
+                foreach ($w as $x) {
+                    if ($x === null) {
+                        continue;
+                    }
+                    $min = $min === null ? $x : min($min, $x);
+                    $max = $max === null ? $x : max($max, $x);
+                }
+            }
+        }
+        if ($min === null || $max === null) {
+            $min = 0.0;
+            $max = 0.0;
+        }
+        if ($typ === 'balken') {
+            // Balken stehen auf der Null-Linie
+            $min = min(0.0, (float) $min);
+            $max = max(0.0, (float) $max);
+        }
+        $einheit = count($einheiten) === 1 ? (string) array_key_first($einheiten) : '';
+
+        return [
+            'v'     => 1,
+            't0'    => $raster['t0'],
+            'dt'    => $raster['dt'],
+            'n'     => $raster['n'],
+            'jetzt' => $raster['jetzt'],
+            'r'     => $r,
+            'lg'    => $lg,
+            'y'     => $this->diagrammAchse((float) $min, (float) $max, $einheit),
+        ];
+    }
+
+    /** <topic>/diagramm/<id> (retained, nur bei Aenderung; per Takt5 alle 5 min neu berechnet). */
+    private function diagrammSenden(int $id, array $k, bool $erzwingen): void
+    {
+        try {
+            $paket = $this->diagrammPaket((string) ($k['Typ'] ?? ''), $this->diagrammOptionen($k));
+        } catch (Throwable $e) {
+            $this->SendDebug('Diagramm', 'Kachel ' . $id . ': ' . $e->getMessage(), 0);
             return;
         }
-        $this->SetBuffer('Balken_' . $id, $hash);
-        $this->veroeffentlichen('energie/' . $id, $json, true);
+        $json = (string) json_encode($paket, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $hash = md5($json);
+        if (!$erzwingen && $this->GetBuffer('Diagramm_' . $id) === $hash) {
+            return;
+        }
+        $this->SetBuffer('Diagramm_' . $id, $hash);
+        $this->veroeffentlichen('diagramm/' . $id, $json, true);
+    }
+
+    // ---- Kamera (docs/schnittstelle-kacheln-3.md 5) --------------------
+
+    /** Port des Symcon-WebServers fuer config.kamera und die Editor-Adresse (Eigenschaft "WebPort"). */
+    private function webPort(): int
+    {
+        $p = $this->ReadPropertyInteger('WebPort');
+        return ($p > 0 && $p <= 65535) ? $p : self::SYMCON_PORT;
+    }
+
+    /** Kamera-Token (Instanz-Attribut, 32 Hex-Zeichen; beim ersten Bedarf einmal erzeugt). */
+    private function kameraToken(): string
+    {
+        $t = $this->ReadAttributeString('KameraToken');
+        if (preg_match('/^[0-9a-f]{32}$/', $t) !== 1) {
+            $t = bin2hex(random_bytes(16));
+            $this->WriteAttributeString('KameraToken', $t);
+        }
+        return $t;
+    }
+
+    /** optionen.kamera normalisiert (5.1). */
+    private function kameraOptionen(array $o): array
+    {
+        $kam = is_array($o['kamera'] ?? null) ? $o['kamera'] : [];
+        $intervall = isset($kam['intervall']) && is_numeric($kam['intervall']) ? (int) $kam['intervall'] : 10;
+        $voll = isset($kam['vollbild_intervall']) && is_numeric($kam['vollbild_intervall']) ? (int) $kam['vollbild_intervall'] : 2;
+        return [
+            'url'                => is_string($kam['url'] ?? null) ? trim($kam['url']) : '',
+            'benutzer'           => is_string($kam['benutzer'] ?? null) ? $kam['benutzer'] : '',
+            'passwort'           => is_string($kam['passwort'] ?? null) ? $kam['passwort'] : '',
+            'intervall'          => max(2, min(300, $intervall)),
+            'vollbild_intervall' => max(1, min(30, $voll)),
+        ];
+    }
+
+    /** Auf ein Vielfaches von 16 runden, 16 .. KAMERA_MAX. */
+    private function rund16(float $x): int
+    {
+        return max(16, min(self::KAMERA_MAX, (int) round($x / 16) * 16));
+    }
+
+    /** Breite/Hoehe aus der Anfrage (b, h); fehlt/0/ungueltig -> 0. */
+    private function kameraMass($w): int
+    {
+        if (!is_string($w) || $w === '' || strlen($w) > 5 || !ctype_digit($w) || (int) $w === 0) {
+            return 0;
+        }
+        return $this->rund16((float) $w);
+    }
+
+    /** ?kamera=<KachelIndex>&b=<Breite>&h=<Hoehe>: Standbild als Baseline-JPEG (5.2); Fehler -> 502. */
+    private function kameraAusliefern(): void
+    {
+        $id = is_string($_GET['kamera'] ?? null) ? $_GET['kamera'] : '';
+        $liste = $this->kacheln();
+        if ($id === '' || strlen($id) > 5 || !ctype_digit($id) || !isset($liste[(int) $id])
+            || (string) ($liste[(int) $id]['Typ'] ?? '') !== 'kamera') {
+            $this->hookFehler(404, 'Not Found', 'Kamera-Kachel nicht gefunden.');
+            return;
+        }
+        $id = (int) $id;
+        $kam = $this->kameraOptionen($this->optionen($liste[$id]));
+        if ($kam['url'] === '') {
+            $this->hookFehler(502, 'Bad Gateway', 'Keine Kamera-Adresse eingestellt.');
+            return;
+        }
+        $fehler = '';
+        $roh = $this->kameraBild($id, $kam, $fehler);
+        $jpeg = $roh === null ? null
+            : $this->kameraSkalieren($roh, $this->kameraMass($_GET['b'] ?? null), $this->kameraMass($_GET['h'] ?? null), $fehler);
+        if ($jpeg === null) {
+            $this->SendDebug('Kamera', 'Kachel ' . $id . ': ' . $fehler, 0);
+            $this->hookFehler(502, 'Bad Gateway', $fehler);
+            return;
+        }
+        header('Content-Type: image/jpeg');
+        header('Cache-Control: no-store');
+        echo $jpeg;
+    }
+
+    /** Rohbild der Kamera; dasselbe Bild hoechstens 1x pro Sekunde je Kachel holen (Zwischenspeicher im Buffer). */
+    private function kameraBild(int $id, array $kam, string &$fehler): ?string
+    {
+        $fehler = '';
+        $schluessel = md5($kam['url'] . "\n" . $kam['benutzer'] . "\n" . $kam['passwort']);
+        $zeit = (float) $this->GetBuffer('KameraZeit_' . $id);
+        if (microtime(true) - $zeit < 1.0 && $this->GetBuffer('KameraQuelle_' . $id) === $schluessel) {
+            $roh = base64_decode($this->GetBuffer('KameraBild_' . $id), true);
+            if (is_string($roh) && $roh !== '') {
+                return $roh;
+            }
+        }
+        $roh = $this->kameraAbrufen($kam, $fehler);
+        if ($roh === null) {
+            return null;
+        }
+        if (strlen($roh) <= 2 * 1024 * 1024) {
+            $this->SetBuffer('KameraBild_' . $id, base64_encode($roh));
+            $this->SetBuffer('KameraQuelle_' . $id, $schluessel);
+            $this->SetBuffer('KameraZeit_' . $id, (string) microtime(true));
+        }
+        return $roh;
+    }
+
+    /** Snapshot per curl holen (Timeout 5 s, Basic/Digest ueber CURLAUTH_ANY). */
+    private function kameraAbrufen(array $kam, string &$fehler): ?string
+    {
+        $fehler = '';
+        $url = (string) $kam['url'];
+        if (preg_match('#^https?://#i', $url) !== 1) {
+            $fehler = 'Die Kamera-Adresse muss mit http:// oder https:// beginnen.';
+            return null;
+        }
+        if (!function_exists('curl_init')) {
+            $fehler = 'Die PHP-Erweiterung curl fehlt.';
+            return null;
+        }
+        $ch = curl_init($url);
+        if ($ch === false) {
+            $fehler = 'Abruf konnte nicht gestartet werden.';
+            return null;
+        }
+        $optionen = [
+            CURLOPT_RETURNTRANSFER  => true,
+            CURLOPT_FOLLOWLOCATION  => true,
+            CURLOPT_MAXREDIRS       => 3,
+            CURLOPT_CONNECTTIMEOUT  => 5,
+            CURLOPT_TIMEOUT         => 5,
+            CURLOPT_MAXFILESIZE     => self::KAMERA_MAX_BYTES,
+            CURLOPT_PROTOCOLS       => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            // Kameras im Heimnetz haben meist selbstsignierte Zertifikate
+            CURLOPT_SSL_VERIFYPEER  => false,
+            CURLOPT_SSL_VERIFYHOST  => 0,
+            CURLOPT_HTTPHEADER      => ['Accept: image/jpeg, image/*'],
+        ];
+        if ($kam['benutzer'] !== '' || $kam['passwort'] !== '') {
+            $optionen[CURLOPT_HTTPAUTH] = CURLAUTH_ANY;
+            $optionen[CURLOPT_USERPWD] = $kam['benutzer'] . ':' . $kam['passwort'];
+        }
+        curl_setopt_array($ch, $optionen);
+        $roh = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlFehler = curl_error($ch);
+        curl_close($ch);
+        if (!is_string($roh)) {
+            $fehler = 'Kamera nicht erreichbar' . ($curlFehler !== '' ? ': ' . $curlFehler : '.');
+            return null;
+        }
+        if ($code !== 200) {
+            $fehler = 'Die Kamera antwortet mit HTTP ' . $code . '.';
+            return null;
+        }
+        if ($roh === '') {
+            $fehler = 'Die Kamera liefert kein Bild.';
+            return null;
+        }
+        if (strlen($roh) > self::KAMERA_MAX_BYTES) {
+            $fehler = 'Das Kamerabild ist zu groß.';
+            return null;
+        }
+        return $roh;
+    }
+
+    /**
+     * Mit GD auf b x h skalieren ("cover": mittig zuschneiden), Baseline-JPEG Qualitaet 80.
+     * Ohne b/h: Seitenverhaeltnis des Bildes, hoechstens KAMERA_MAX. Ohne GD: Original durchreichen.
+     */
+    private function kameraSkalieren(string $roh, int $b, int $h, string &$fehler): ?string
+    {
+        $fehler = '';
+        if (!function_exists('imagecreatefromstring')) {
+            return $roh;
+        }
+        $quelle = @imagecreatefromstring($roh);
+        if ($quelle === false) {
+            $fehler = 'Das Kamerabild ist kein lesbares Bild.';
+            return null;
+        }
+        $sb = imagesx($quelle);
+        $sh = imagesy($quelle);
+        if ($sb < 1 || $sh < 1) {
+            $fehler = 'Das Kamerabild ist leer.';
+            return null;
+        }
+        if ($b <= 0 && $h <= 0) {
+            $f = min(1.0, self::KAMERA_MAX / max($sb, $sh));
+            $b = $this->rund16($sb * $f);
+            $h = $this->rund16($sh * $f);
+        } elseif ($b <= 0) {
+            $b = $this->rund16($h * $sb / $sh);
+        } elseif ($h <= 0) {
+            $h = $this->rund16($b * $sh / $sb);
+        }
+        $faktor = max($b / $sb, $h / $sh);
+        $ausB = max(1, min($sb, (int) round($b / $faktor)));
+        $ausH = max(1, min($sh, (int) round($h / $faktor)));
+        $x = intdiv($sb - $ausB, 2);
+        $y = intdiv($sh - $ausH, 2);
+        $ziel = imagecreatetruecolor($b, $h);
+        if ($ziel === false) {
+            $fehler = 'Zielbild konnte nicht angelegt werden.';
+            return null;
+        }
+        imagecopyresampled($ziel, $quelle, 0, 0, $x, $y, $b, $h, $ausB, $ausH);
+        imageinterlace($ziel, false);   // Baseline (der Hardware-Decoder kann kein Progressive)
+        ob_start();
+        $ok = imagejpeg($ziel, null, 80);
+        $jpeg = (string) ob_get_clean();
+        unset($quelle, $ziel);
+        if (!$ok || $jpeg === '') {
+            $fehler = 'JPEG konnte nicht erzeugt werden.';
+            return null;
+        }
+        return $jpeg;
     }
 
     // ---- Kalender (2.5, 4.5, 6) -------------------------------------
@@ -1668,12 +2335,12 @@ class ESP32P4Display extends IPSModule
      */
     public function EditorAdresseNetz(): string
     {
-        return 'http://' . $this->eigeneIP() . ':' . self::SYMCON_PORT . $this->hookPfad();
+        return 'http://' . $this->eigeneIP() . ':' . $this->webPort() . $this->hookPfad();
     }
 
     /**
      * Wird vom WebHook-Control aufgerufen.
-     * Routing nur ueber Query-Parameter: ?datei=..., ?api=..., sonst index.html.
+     * Routing nur ueber Query-Parameter: ?kamera=..., ?datei=..., ?api=..., sonst index.html.
      */
     protected function ProcessHookData()
     {
@@ -1685,9 +2352,17 @@ class ESP32P4Display extends IPSModule
             return;
         }
 
-        // 2. Optional Passwort (HTTP-Basic-Auth, Benutzer "admin")
+        // 2. Kamerabild mit gueltigem Token braucht keine Anmeldung (docs/schnittstelle-kacheln-3.md 5.2)
+        $kamera = isset($_GET['kamera']);
+        $tokenOk = false;
+        if ($kamera) {
+            $token = $_GET['k'] ?? '';
+            $tokenOk = is_string($token) && $token !== '' && hash_equals($this->kameraToken(), $token);
+        }
+
+        // 3. Optional Passwort (HTTP-Basic-Auth, Benutzer "admin")
         $passwort = $this->ReadPropertyString('EditorPasswort');
-        if ($passwort !== '') {
+        if ($passwort !== '' && !$tokenOk) {
             [$benutzer, $pw] = $this->basicAuth();
             $benutzerOk = hash_equals('admin', $benutzer);
             $pwOk = hash_equals($passwort, $pw);
@@ -1698,7 +2373,11 @@ class ESP32P4Display extends IPSModule
             }
         }
 
-        // 3. Routing
+        // 4. Routing
+        if ($kamera) {
+            $this->kameraAusliefern();
+            return;
+        }
         if (isset($_GET['api'])) {
             $api = (string) $_GET['api'];
             $methode = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
@@ -2003,12 +2682,6 @@ class ESP32P4Display extends IPSModule
 
     private function editorLaden(): array
     {
-        $kopfVid = $this->ReadPropertyInteger('KopfTemperatur');
-        $temperatur = '';
-        if ($kopfVid > 0 && IPS_VariableExists($kopfVid)) {
-            $temperatur = $this->formatiert($kopfVid);
-        }
-
         $seiten = [];
         $liste = json_decode($this->ReadPropertyString('Seiten'), true);
         foreach (is_array($liste) ? $liste : [] as $s) {
@@ -2021,7 +2694,7 @@ class ESP32P4Display extends IPSModule
 
         $kacheln = [];
         foreach ($this->kacheln() as $k) {
-            $optionen = $this->optionen($k);
+            $optionen = $this->optionenMigriert($k);   // alte Balken-Kacheln -> optionen.diagramm
             $kacheln[] = [
                 'seite'        => (int) ($k['Seite'] ?? 1) - 1,
                 'x'            => (int) ($k['Spalte'] ?? 1) - 1,
@@ -2051,7 +2724,7 @@ class ESP32P4Display extends IPSModule
             ],
             'display'     => $display,
             'ausrichtung' => $display['ausrichtung'],
-            'kopf'        => ['temperatur' => $temperatur],
+            'kopf'        => $this->kopf(),
             'seiten'      => $seiten,
             'kacheln'     => $kacheln,
         ];
@@ -2094,9 +2767,21 @@ class ESP32P4Display extends IPSModule
         if ($fehler !== '') {
             return ['ok' => false, 'fehler' => $fehler];
         }
+        // Kopfzeile (optional; fehlt "kopf", bleibt die Einstellung unveraendert)
+        $kopf = null;
+        if (array_key_exists('kopf', $daten)) {
+            $kopf = [];
+            $fehler = $this->kopfPruefen($daten['kopf'], $kopf, $warnungen);
+            if ($fehler !== '') {
+                return ['ok' => false, 'fehler' => $fehler];
+            }
+        }
         try {
             IPS_SetProperty($this->InstanceID, 'Seiten', (string) json_encode($seiten, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
             IPS_SetProperty($this->InstanceID, 'Kacheln', (string) json_encode($kacheln, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            if ($kopf !== null) {
+                IPS_SetProperty($this->InstanceID, 'Kopf', (string) json_encode($kopf, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            }
             IPS_ApplyChanges($this->InstanceID);   // ApplyChanges sendet automatisch an das Display
         } catch (Throwable $e) {
             return ['ok' => false, 'fehler' => 'Speichern in Symcon fehlgeschlagen: ' . $e->getMessage()];
@@ -2107,6 +2792,37 @@ class ESP32P4Display extends IPSModule
             $antwort['warnungen'] = $warnungen;
         }
         return $antwort;
+    }
+
+    /** Prueft das Objekt "kopf" aus dem Editor (docs/schnittstelle-kacheln-3.md 4.1). Rueckgabe: Fehlertext oder ''. */
+    private function kopfPruefen($kopf, array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if (!is_array($kopf) || ($kopf !== [] && $this->istListe($kopf))) {
+            return 'Kopfzeile: „kopf“ muss ein Objekt sein.';
+        }
+        foreach (self::KOPF_SCHALTER as $feld => $standard) {
+            $w = $kopf[$feld] ?? $standard;
+            if (!is_bool($w) && !is_int($w)) {
+                return 'Kopfzeile: „' . $feld . '“ muss wahr oder falsch sein.';
+            }
+            $aus[$feld] = (bool) $w;
+        }
+        foreach (['temperatur' => 'Temperatur', 'text' => 'Text'] as $feld => $bez) {
+            $roh = $kopf[$feld] ?? 0;
+            if ($roh === null || $roh === false) {
+                $roh = 0;
+            }
+            $vid = $this->ganzzahl($roh);
+            if ($vid === null || $vid < 0) {
+                return 'Kopfzeile: ' . $bez . ' muss eine Variablen-ID sein (0 = aus).';
+            }
+            if ($vid > 0 && !IPS_VariableExists($vid)) {
+                $warnungen[] = 'Kopfzeile (' . $bez . '): Die Variable #' . $vid . ' gibt es nicht (mehr).';
+            }
+            $aus[$feld] = $vid;
+        }
+        return '';
     }
 
     /**
@@ -2372,8 +3088,14 @@ class ESP32P4Display extends IPSModule
             }
         }
 
-        // energie
-        if (isset($o['energie'])) {
+        // balken/linie: alte Balken-Kachel (optionen.energie) in optionen.diagramm umwandeln
+        $diagramm = $typ === 'balken' || $typ === 'linie';
+        if ($typ === 'balken' && !isset($o['diagramm']) && is_array($o['energie'] ?? null)) {
+            $o['diagramm'] = $this->diagrammAusEnergie($o['energie']);
+        }
+
+        // energie (bei Diagrammen nicht mehr verwendet)
+        if (isset($o['energie']) && !$diagramm) {
             $energie = [];
             $fehler = $this->energiePruefen($o['energie'], $nr, $energie, $warnungen);
             if ($fehler !== '') {
@@ -2410,6 +3132,148 @@ class ESP32P4Display extends IPSModule
             }
             $aus['kalender'] = ['instanz' => $instanz, 'tage' => $tage, 'max' => $max];
         }
+
+        // diagramm (balken/linie)
+        if ($diagramm) {
+            $d = [];
+            $fehler = $this->diagrammPruefen($o['diagramm'] ?? [], $typ, $nr, $d, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            $aus['diagramm'] = $d;
+        }
+
+        // kamera
+        if (isset($o['kamera']) || $typ === 'kamera') {
+            $kam = [];
+            $fehler = $this->kameraPruefen($o['kamera'] ?? [], $typ, $nr, $kam, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            $aus['kamera'] = $kam;
+        }
+        return '';
+    }
+
+    /** Prueft optionen.diagramm (docs/schnittstelle-kacheln-3.md 3.1). */
+    private function diagrammPruefen($d, string $typ, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($d === null) {
+            $d = [];
+        }
+        if (!is_array($d) || ($d !== [] && $this->istListe($d))) {
+            return $nr . ': Die Diagramm-Angaben müssen ein Objekt sein.';
+        }
+        $zeitraum = $d['zeitraum'] ?? '24h';
+        if (!is_string($zeitraum) || !isset(self::DIAGRAMM_RASTER['balken'][$zeitraum])) {
+            return $nr . ': Ungültiger Zeitraum (erlaubt: ' . implode(', ', array_keys(self::DIAGRAMM_RASTER['balken'])) . ').';
+        }
+        foreach (['gestapelt' => false, 'legende' => true] as $feld => $standard) {
+            $w = $d[$feld] ?? $standard;
+            if (!is_bool($w) && !is_int($w)) {
+                return $nr . ': „' . $feld . '“ muss wahr oder falsch sein.';
+            }
+        }
+        $reihen = $d['reihen'] ?? [];
+        if (!is_array($reihen) || !$this->istListe($reihen)) {
+            return $nr . ': Die Diagramm-Reihen müssen eine Liste sein.';
+        }
+        if (count($reihen) > self::MAX_REIHEN) {
+            return $nr . ': Höchstens ' . self::MAX_REIHEN . ' Reihen erlaubt.';
+        }
+        $archiv = $this->archivID();
+        $liste = [];
+        $belegt = 0;
+        foreach ($reihen as $j => $r) {
+            $rn = $nr . ', Reihe ' . ($j + 1);
+            if (!is_array($r) || ($r !== [] && $this->istListe($r))) {
+                return $rn . ': ungültige Angaben.';
+            }
+            $vid = $this->ganzzahl($r['variable'] ?? 0);
+            if ($vid === null || $vid < 0) {
+                return $rn . ': Die Variable muss eine Objekt-ID sein.';
+            }
+            $name = $r['name'] ?? '';
+            if (!is_string($name) || !mb_check_encoding($name, 'UTF-8') || mb_strlen($name, 'UTF-8') > self::MAX_TEXT) {
+                return $rn . ': Der Legendentext muss ein Text (höchstens ' . self::MAX_TEXT . ' Zeichen) sein.';
+            }
+            $farbe = $this->ganzzahl($r['farbe'] ?? -1);
+            if ($farbe === null || $farbe < -1 || $farbe > 0xFFFFFF) {
+                return $rn . ': Die Farbe ist ungültig.';
+            }
+            [$archiviert, $zaehler] = $this->archivStatus($archiv, $vid);
+            $art = $r['art'] ?? null;
+            if ($art === null || $art === '') {
+                $art = $zaehler ? 'zaehler' : 'wert';   // Vorbelegung wie im Editor
+            }
+            if (!is_string($art) || !in_array($art, self::DIAGRAMM_ARTEN, true)) {
+                return $rn . ': Unbekannte Art (erlaubt: ' . implode(', ', self::DIAGRAMM_ARTEN) . ').';
+            }
+            if ($vid > 0) {
+                $belegt++;
+                if (!IPS_VariableExists($vid)) {
+                    $warnungen[] = $rn . ': Die Variable #' . $vid . ' gibt es nicht (mehr).';
+                } elseif (!$archiviert) {
+                    $warnungen[] = $rn . ': Die Variable #' . $vid . ' wird nicht archiviert (keine Diagrammwerte).';
+                }
+            }
+            $liste[] = ['variable' => $vid, 'name' => $name, 'farbe' => $farbe, 'art' => $art];
+        }
+        if ($belegt === 0) {
+            $warnungen[] = $nr . ': Dem Diagramm ist keine Variable zugeordnet.';
+        }
+        $aus = [
+            'zeitraum'  => $zeitraum,
+            'gestapelt' => $typ === 'balken' && (bool) ($d['gestapelt'] ?? false),
+            'legende'   => (bool) ($d['legende'] ?? true),
+            'reihen'    => $liste,
+        ];
+        return '';
+    }
+
+    /** Prueft optionen.kamera (docs/schnittstelle-kacheln-3.md 5.1). */
+    private function kameraPruefen($k, string $typ, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($k === null) {
+            $k = [];
+        }
+        if (!is_array($k) || ($k !== [] && $this->istListe($k))) {
+            return $nr . ': Die Kamera-Angaben müssen ein Objekt sein.';
+        }
+        $url = $k['url'] ?? '';
+        if (!is_string($url) || strlen($url) > 1024 || preg_match('/[\x00-\x20\x7F]/', trim($url)) === 1) {
+            return $nr . ': Die Kamera-Adresse ist ungültig.';
+        }
+        $url = trim($url);
+        if ($url !== '' && preg_match('#^https?://[^/?\#]+#i', $url) !== 1) {
+            return $nr . ': Die Kamera-Adresse muss mit http:// oder https:// beginnen.';
+        }
+        if ($url === '' && $typ === 'kamera') {
+            $warnungen[] = $nr . ': Keine Kamera-Adresse eingetragen.';
+        }
+        foreach (['benutzer' => 'Der Benutzer', 'passwort' => 'Das Passwort'] as $feld => $bez) {
+            $w = $k[$feld] ?? '';
+            if (!is_string($w) || strlen($w) > 128 || preg_match('/[\x00-\x1F\x7F]/', $w) === 1) {
+                return $nr . ': ' . $bez . ' der Kamera ist ungültig (höchstens 128 Zeichen).';
+            }
+        }
+        $intervall = $this->ganzzahl($k['intervall'] ?? 10);
+        if ($intervall === null || $intervall < 2 || $intervall > 300) {
+            return $nr . ': Kamera-Intervall: 2 bis 300 Sekunden erlaubt.';
+        }
+        $voll = $this->ganzzahl($k['vollbild_intervall'] ?? 2);
+        if ($voll === null || $voll < 1 || $voll > 30) {
+            return $nr . ': Vollbild-Intervall: 1 bis 30 Sekunden erlaubt.';
+        }
+        $aus = [
+            'url'                => $url,
+            'benutzer'           => (string) ($k['benutzer'] ?? ''),
+            'passwort'           => (string) ($k['passwort'] ?? ''),
+            'intervall'          => $intervall,
+            'vollbild_intervall' => $voll,
+        ];
         return '';
     }
 
@@ -2557,6 +3421,7 @@ class ESP32P4Display extends IPSModule
         $cache = [];
         $objekte = [];
         $raeume = [];
+        $archiv = $this->archivID();
 
         foreach (IPS_GetVariableList() as $vid) {
             $vid = (int) $vid;
@@ -2572,6 +3437,7 @@ class ESP32P4Display extends IPSModule
                 $aktion = (bool) HasAction($vid);
                 $art = $this->art($info, $aktion, $name, $pfad, $objektIcon);
                 $wert = $this->wertInfo($vid, $info['min']);
+                [$archiviert, $zaehler] = $this->archivStatus($archiv, $vid);
                 $objekte[] = [
                     'id'     => $vid,
                     'objekt' => 'variable',
@@ -2589,6 +3455,8 @@ class ESP32P4Display extends IPSModule
                     'zahl'   => $wert['zahl'],
                     'min'    => $this->zahlAusgabe($info['min']),
                     'max'    => $this->zahlAusgabe($info['max']),
+                    'zaehler'    => $zaehler,      // Archiv aggregiert als Zaehler (Vorbelegung Diagramm-Art)
+                    'archiviert' => $archiviert,
                 ];
                 if ($raum !== '') {
                     $raeume[$raum] = true;
@@ -2620,6 +3488,8 @@ class ESP32P4Display extends IPSModule
                     'zahl'   => 0,
                     'min'    => 0,
                     'max'    => 100,
+                    'zaehler'    => false,
+                    'archiviert' => false,
                 ];
                 if ($raum !== '') {
                     $raeume[$raum] = true;
@@ -2706,8 +3576,8 @@ class ESP32P4Display extends IPSModule
             return ['ok' => false, 'fehler' => 'Die gesendeten Daten sind kein gültiges JSON.'];
         }
         $typ = is_string($k['typ'] ?? null) ? $k['typ'] : '';
-        if (!in_array($typ, ['energie', 'balken', 'kalender'], true)) {
-            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken und kalender.'];
+        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender'], true)) {
+            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie und kalender.'];
         }
         $optionen = [];
         $warnungen = [];
@@ -2726,8 +3596,8 @@ class ESP32P4Display extends IPSModule
                 $en = $optionen['energie'] ?? [];
                 $modus = is_array($en) && ($en['modus'] ?? '') === 'tag' ? 'tag' : 'leistung';
                 $paket = $this->energiePaket($kachel, $modus);
-            } elseif ($typ === 'balken') {
-                $paket = $this->balkenPaket($kachel);
+            } elseif ($typ === 'balken' || $typ === 'linie') {
+                $paket = $this->diagrammPaket($typ, $this->diagrammOptionen($kachel));
             } else {
                 $paket = $this->kalenderPaket($optionen);
             }

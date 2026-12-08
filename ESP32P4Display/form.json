@@ -43,6 +43,13 @@
                     "caption": "Editor-Passwort (leer = keins)"
                 },
                 {
+                    "type": "NumberSpinner",
+                    "name": "WebPort",
+                    "caption": "Port des Symcon-WebServers (für Kamerabilder am Display)",
+                    "minimum": 1,
+                    "maximum": 65535
+                },
+                {
                     "type": "Button",
                     "caption": "Editor öffnen",
                     "link": true,
@@ -104,9 +111,8 @@
                     "maximum": 600
                 },
                 {
-                    "type": "SelectVariable",
-                    "name": "KopfTemperatur",
-                    "caption": "Temperatur in der Kopfzeile (leer = keine)"
+                    "type": "Label",
+                    "caption": "Kopfzeile (Temperatur, Uhrzeit, Datum, Wochentag, WLAN …) im Editor einstellen: Klick auf die Kopfzeile einer Seitenvorschau."
                 }
             ]
         },
@@ -169,8 +175,10 @@
                       { "caption": "Dimmer/Wert", "value": "dimmer" },
                       { "caption": "Frei (Text/Skript)", "value": "frei" },
                       { "caption": "Energiefluss", "value": "energie" },
-                      { "caption": "Stundenbalken", "value": "balken" },
-                      { "caption": "Kalender", "value": "kalender" }
+                      { "caption": "Balkendiagramm", "value": "balken" },
+                      { "caption": "Liniendiagramm", "value": "linie" },
+                      { "caption": "Kalender", "value": "kalender" },
+                      { "caption": "Kamera", "value": "kamera" }
                   ] } },
                 { "caption": "Beschriftung", "name": "Text", "width": "160px", "add": "",
                   "edit": { "type": "ValidationTextBox" } },
