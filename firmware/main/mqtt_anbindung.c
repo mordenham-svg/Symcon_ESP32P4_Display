@@ -55,7 +55,7 @@ static void wert_auswerten(int id, const char *json)
     cJSON_Delete(w);
 }
 
-/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>: JSON ausserhalb der Sperre lesen,
+/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>, spotify/<id>[/liste]: JSON ausserhalb der Sperre lesen,
  * dann im LVGL-Kontext an ui.c weitergeben */
 static void paket_weiterleiten(int id, const char *json, void (*ziel)(int, const cJSON *))
 {
@@ -110,6 +110,18 @@ static void nachricht(const char *top, const char *daten)
         paket_weiterleiten(atoi(rest + 9), daten, ui_kalender_setzen);
     } else if (strncmp(rest, "diagramm/", 9) == 0) {
         paket_weiterleiten(atoi(rest + 9), daten, ui_diagramm_setzen);
+    } else if (strncmp(rest, "spotify/", 8) == 0) {
+        /* spotify/<id> = Zustand, spotify/<id>/liste = Geraete/Favoriten */
+        char *ende = NULL;
+        long id = strtol(rest + 8, &ende, 10);
+        if (ende == rest + 8) {
+            return;
+        }
+        if (*ende == 0) {
+            paket_weiterleiten((int)id, daten, ui_spotify_setzen);
+        } else if (strcmp(ende, "/liste") == 0) {
+            paket_weiterleiten((int)id, daten, ui_spotify_liste_setzen);
+        }
     }
 }
 
@@ -137,6 +149,9 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         esp_mqtt_client_subscribe(s_client, t, 0);
         /* Etappe Kacheln 3: Balken-/Liniendiagramm (QoS 0) */
         topic(t, sizeof(t), "diagramm/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        /* Etappe Kacheln 4: Spotify-Zustand und -Listen (QoS 0) */
+        topic(t, sizeof(t), "spotify/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");

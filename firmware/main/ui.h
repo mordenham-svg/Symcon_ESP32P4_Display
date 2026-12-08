@@ -26,6 +26,10 @@ void ui_energie_setzen(int id, const cJSON *paket);
 void ui_kalender_setzen(int id, const cJSON *paket);
 /* Paket aus <topic>/diagramm/<id> (balken/linie, docs/schnittstelle-kacheln-3.md 3.3) */
 void ui_diagramm_setzen(int id, const cJSON *paket);
+/* Spotify (docs/schnittstelle-kacheln-4.md 4): Zustand aus <topic>/spotify/<id>,
+ * Geraete-/Favoritenliste aus <topic>/spotify/<id>/liste */
+void ui_spotify_setzen(int id, const cJSON *paket);
+void ui_spotify_liste_setzen(int id, const cJSON *liste);
 
 /* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung), Uhrzeit und Datum, 2x pro Sekunde */
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);

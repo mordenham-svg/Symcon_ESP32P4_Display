@@ -284,6 +284,31 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv-kamera.fehler { visibility: hidden; }
 .dv-kamera-status { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; opacity: 0.6; pointer-events: none; }
 .dv-kamera-kachel .dv-titelzeile { z-index: 1; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); color: #fff; }
+/* Spotify (schnittstelle-kacheln-4.md 8): h = 1 Cover links, sonst Cover oben */
+.dv-sp { position: absolute; inset: 0; padding: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; overflow: hidden; text-align: center; line-height: 1.219; }
+.dv-sp.quer { flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; padding-bottom: 18px; text-align: left; }
+.dv-sp-cover { position: relative; flex: none; border-radius: 6px; overflow: hidden; background: rgba(128, 128, 128, 0.35); display: flex; align-items: center; justify-content: center; }
+.dv-sp-cover > .dv-sym { opacity: 0.55; }
+.dv-sp-bild { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.dv-sp-rechts { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
+.dv-sp-titel { display: flex; align-items: center; justify-content: center; gap: 0.35em; max-width: 100%; min-width: 0; white-space: nowrap; }
+.dv-sp.quer .dv-sp-titel { justify-content: flex-start; }
+.dv-sp-logo { font-size: 0.8em; color: #1db954; }
+.dv-sp-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.dv-sp-zeile { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.75; }
+.dv-sp-fehler { color: #ff5a4f; opacity: 1; }
+.dv-sp-balken { flex: none; width: 100%; height: 4px; border-radius: 2px; background: rgba(128, 128, 128, 0.4); overflow: hidden; }
+.dv-sp.quer .dv-sp-balken { position: absolute; left: 12px; right: 12px; bottom: 8px; width: auto; }
+.dv-sp-balken-voll { height: 100%; background: currentColor; opacity: 0.85; }
+.dv-sp-tasten { display: flex; align-items: center; justify-content: center; gap: 0.9em; }
+.dv-sp.quer .dv-sp-tasten { justify-content: flex-start; }
+.dv-sp-taste { font-family: "P4Symbol", sans-serif; line-height: 1; }
+.dv-sp-taste.aus { opacity: 0.3; }
+.dv-sp-geraet { border: 1px solid currentColor; border-radius: 999px; padding: 0.25em 0.9em; opacity: 0.85; white-space: nowrap; }
+/* Einstellungen: Spotify-Favoritenliste */
+.sp-fav { margin-top: 4px; }
+.sp-fav input { flex: 1 1 0; min-width: 0; }
+.sp-fav input:first-child { flex-basis: 40%; }
 /* Editor-Hinweis „Beispiel“ (gibt es auf dem Display nicht) */
 .dv-beispiel {
   position: absolute; right: calc(10px * var(--inv)); bottom: calc(8px * var(--inv)); z-index: 2;

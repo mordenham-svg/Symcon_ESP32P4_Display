@@ -31,11 +31,13 @@ const TYPEN = [
   ['frei', 'Frei'], ['energie', 'Energiefluss'],
   ['balken', 'Balkendiagramm'], ['linie', 'Liniendiagramm'],
   ['kalender', 'Kalender'], ['kamera', 'Kamera'],
+  ['spotify', 'Spotify'], ['spotify_fav', 'Spotify-Favorit'],
 ];
 // Kacheltypen mit eigener Zeichnung (Daten aus api=vorschau bzw. Kamerabild), ohne Variable (schnittstelle-kacheln-3.md 1)
-const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera']);
+const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera', 'spotify']);
 const DIAGRAMM = new Set(['balken', 'linie']);
-const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, linie: { b: 2, h: 1 }, kalender: { b: 1, h: 1 }, kamera: { b: 1, h: 1 } };
+const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, linie: { b: 2, h: 1 }, kalender: { b: 1, h: 1 }, kamera: { b: 1, h: 1 },
+  spotify: { b: 2, h: 1 }, spotify_fav: { b: 1, h: 1 } };
 // Diagramme (schnittstelle-kacheln-3.md 3)
 const MAX_REIHEN = 4;
 const REIHE_FARBEN = [0xf2b33d, 0x3b82f6, 0x2dd4bf, 0xa855f7];
@@ -53,6 +55,9 @@ const DIAGRAMM_RASTER = {
 const KOPF_STANDARD = { zeigen: true, titel: true, temperatur: 0, uhr: true, sekunden: false, datum: false, wochentag: false, wlan: true, text: 0 };
 // Kamera (5.1)
 const KAMERA_STANDARD = { url: '', benutzer: '', passwort: '', intervall: 10, vollbild_intervall: 2 };
+// Spotify (schnittstelle-kacheln-4.md 2)
+const MAX_SPOTIFY_FAV = 12;
+const SPOTIFY_HINWEIS = 'Symcon-Modul Spotify installieren und registrieren (Premium nötig).';
 const MAX_ZUSTAENDE = 8;
 const ZUSTAND_OPS = [['=', '='], ['!=', '≠'], ['<', '<'], ['<=', '≤'], ['>', '>'], ['>=', '≥'], ['*', 'immer']];
 const TREND_STUFEN = [[0, 'aus'], [1, '1 h'], [6, '6 h'], [24, '24 h'], [168, '1 Woche']];
@@ -321,7 +326,7 @@ let zustand = { seiten: [], kacheln: [], kopf: { ...KOPF_STANDARD } };   // Layo
 let instanz = { id: 0, name: '', topic: '' };
 let kopfTemp = '';                               // alter Modulstand: fertiger Temperaturtext statt Variablen-ID
 let gespeicherteKacheln = [];                    // Kacheln des zuletzt gespeicherten Layouts (Kamera: erst nach Speichern)
-let bibliothek = { raeume: [], kategorien: [], kalender: [], objekte: [] };
+let bibliothek = { raeume: [], kategorien: [], kalender: [], spotify: [], objekte: [] };
 let bibIndex = new Map();                        // id → Bibliotheksobjekt
 let katIndex = new Map();                        // Kategorie-ID → {id, name, pfad, eltern}
 let werte = {};                                  // Variablen-ID → {wert, an, zahl}
@@ -362,6 +367,9 @@ const kalenderStandard = () => ({ instanz: (bibliothek.kalender[0] || {}).id || 
 const leereReihe = () => ({ variable: 0, name: '', farbe: -1, art: 'wert' });
 const diagrammStandard = () => ({ zeitraum: '24h', gestapelt: false, legende: true, reihen: Array.from({ length: MAX_REIHEN }, leereReihe) });
 const kameraStandard = () => ({ ...KAMERA_STANDARD });
+const spotifyErste = () => ((bibliothek.spotify || [])[0] || {}).id || 0;
+const spotifyStandard = () => ({ instanz: spotifyErste(), intervall: 5, cover: true, favoriten: [] });
+const spotifyFavStandard = () => ({ instanz: spotifyErste(), uri: '', name: '' });
 
 /** Block „diagramm“ (3.1) vervollständigen; im Editor immer 4 Reihen (leere werden beim Speichern hinten abgeschnitten) */
 function diagrammNormal(roh) {
@@ -385,6 +393,19 @@ function kameraNormal(roh) {
   c.intervall = grenze(ganz(c.intervall, 10), 2, 300);
   c.vollbild_intervall = grenze(ganz(c.vollbild_intervall, 2), 1, 30);
   return c;
+}
+
+/** Block „spotify“ (kacheln-4 2) für beide Typen; uri/name (Favorit) nur, wenn vorhanden */
+function spotifyNormal(roh) {
+  const s = istObjekt(roh) ? { ...roh } : {};
+  s.instanz = Math.max(0, ganz(s.instanz, 0));
+  s.intervall = grenze(ganz(s.intervall, 5), 3, 60);
+  s.cover = s.cover !== false && s.cover !== 0;
+  s.favoriten = (Array.isArray(s.favoriten) ? s.favoriten : []).filter(istObjekt).slice(0, MAX_SPOTIFY_FAV)
+    .map((f) => ({ uri: f.uri == null ? '' : String(f.uri).trim(), name: f.name == null ? '' : String(f.name).slice(0, MAX_TEXT) }));
+  if (hat(s, 'uri')) s.uri = s.uri == null ? '' : String(s.uri).trim();
+  if (hat(s, 'name')) s.name = s.name == null ? '' : String(s.name).slice(0, MAX_TEXT);
+  return s;
 }
 
 /** Kopfzeilen-Einstellungen (4.1); unbekannte Felder bleiben */
@@ -445,6 +466,7 @@ function optionenNormal(roh) {
   }
   if (hat(o, 'diagramm')) o.diagramm = diagrammNormal(o.diagramm);
   if (hat(o, 'kamera')) o.kamera = kameraNormal(o.kamera);
+  if (hat(o, 'spotify')) o.spotify = spotifyNormal(o.spotify);
   return o;
 }
 
@@ -459,6 +481,8 @@ function optionenSauber(o) {
     while (reihen.length && !(reihen[reihen.length - 1].variable > 0)) reihen.pop();
     r.diagramm = { ...r.diagramm, reihen };
   }
+  // Spotify: Favoriten ohne URI weglassen
+  if (r.spotify && Array.isArray(r.spotify.favoriten)) r.spotify = { ...r.spotify, favoriten: r.spotify.favoriten.filter((f) => f.uri) };
   return r;
 }
 
@@ -482,13 +506,19 @@ function kachelNormal(roh) {
   return k;
 }
 
-/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera) */
+/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera, spotify) */
 function typOptionen(k) {
   const o = k.optionen;
   if (k.typ === 'energie' && !o.energie) o.energie = energieStandard('energie');
   if (DIAGRAMM.has(k.typ) && !o.diagramm) o.diagramm = diagrammStandard();
   if (k.typ === 'kalender' && !o.kalender) o.kalender = kalenderStandard();
   if (k.typ === 'kamera' && !o.kamera) o.kamera = kameraStandard();
+  if (k.typ === 'spotify' && !o.spotify) o.spotify = spotifyStandard();
+  if (k.typ === 'spotify_fav') {
+    if (!o.spotify) o.spotify = spotifyFavStandard();
+    if (!hat(o.spotify, 'uri')) o.spotify.uri = '';
+    if (!hat(o.spotify, 'name')) o.spotify.name = '';
+  }
 }
 
 /** Mindestgröße unterschritten? → {b, h} der Mindestgröße, sonst null */
@@ -868,6 +898,7 @@ function beispielPaket(k) {
   if (k.typ === 'energie') return energieBeispiel(e);
   if (DIAGRAMM.has(k.typ)) return diagrammBeispiel(k);
   if (k.typ === 'kamera') return {};
+  if (k.typ === 'spotify') return spotifyBeispiel();
   // kalender
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);
   const s = (tag, h, m) => Math.floor(t0.getTime() / 1000) + tag * 86400 + h * 3600 + m * 60;
@@ -889,14 +920,15 @@ function hatQuellen(k) {
   if (k.typ === 'kalender') return !!(o.kalender && o.kalender.instanz > 0);
   if (DIAGRAMM.has(k.typ)) return belegteReihen(k).length > 0;
   if (k.typ === 'kamera') return false;
+  if (k.typ === 'spotify') return spotifyInstanzDa(o.spotify && o.spotify.instanz);
   return ((o.energie && o.energie.quellen) || []).some((q) => q.variable > 0);
 }
 
-/** Paket für energie/balken/linie/kalender: echte Daten aus api=vorschau, sonst Beispiel */
+/** Paket für energie/balken/linie/kalender/spotify: echte Daten aus api=vorschau, sonst Beispiel */
 function vorschauDaten(k) {
   if (!geladen || !hatQuellen(k)) return { paket: beispielPaket(k), beispiel: true, fehler: '' };
   const o = k.optionen || {};
-  const key = JSON.stringify([k.typ, k.typ === 'kalender' ? o.kalender : DIAGRAMM.has(k.typ)
+  const key = JSON.stringify([k.typ, k.typ === 'kalender' ? o.kalender : k.typ === 'spotify' ? o.spotify.instanz : DIAGRAMM.has(k.typ)
     ? [o.diagramm.zeitraum, o.diagramm.gestapelt, belegteReihen(k).map((r) => [r.variable, r.name, r.art])] : o.energie]);
   let c = vorschauCache.get(key);
   if (!c || (!c.laeuft && Date.now() - c.zeit > VORSCHAU_ALTER)) {
@@ -1209,6 +1241,88 @@ function kamerasAktualisieren() {
   }
 }
 
+// ---------------------------------------------------------------- Spotify (schnittstelle-kacheln-4.md)
+const spotifyInstanzDa = (id) => id > 0 && (bibliothek.spotify || []).some((x) => x.id === id);
+
+/** Beispiel wie MQTT spotify/<id> (4) */
+function spotifyBeispiel() {
+  return { v: 1, s: 'play', t: 'Bohemian Rhapsody', a: 'Queen', al: 'A Night at the Opera', len: 355, pos: 83,
+    ts: Math.floor(Date.now() / 1000), vol: 40, vol_ok: 1, sh: 0, rp: 0, like: 1, dev: 'Küche', c: '', dis: [], err: '' };
+}
+
+/** Gespeicherter Index der Spotify-Kachel (Cover über den WebHook erst nach dem Speichern), sonst -1 */
+function spotifyIndex(k) {
+  const i = zustand.kacheln.indexOf(k);
+  const g = gespeicherteKacheln[i];
+  if (i < 0 || !g || g.typ !== 'spotify') return -1;
+  const a = (k.optionen && k.optionen.spotify) || {}, b = (g.optionen && g.optionen.spotify) || {};
+  return a.instanz > 0 && a.instanz === b.instanz && b.cover !== false ? i : -1;
+}
+
+const spotifyBilder = new Map();   // Schlüssel idx|Größe|Hash → img (no-store: nicht bei jedem Neuzeichnen neu laden)
+
+/** Cover: echtes Bild über ?cover= (gespeicherte Kachel, echte Daten, Hash vorhanden), darunter immer graues Feld mit Note */
+function spotifyCover(k, p, groesse, echt) {
+  const g = Math.max(16, Math.round(groesse));
+  const box = el('div', { class: 'dv-sp-cover', style: { width: g + 'px', height: g + 'px' } },
+    el('div', { class: 'dv-sym', text: glyphe(symbolCode('music')), style: { fontSize: Math.round(g * 0.4) + 'px' } }));
+  const idx = spotifyIndex(k);
+  if (echt && p.c && idx >= 0) {
+    const key = `${idx}|${g}|${p.c}`;
+    let img = spotifyBilder.get(key);
+    if (!img) {
+      img = el('img', { class: 'dv-sp-bild', alt: '', draggable: 'false' });
+      img.addEventListener('error', () => { img.hidden = true; });
+      img.src = `${API}?cover=${idx}&b=${g}&h=${g}&c=${encodeURIComponent(String(p.c))}`;
+      spotifyBilder.set(key, img);
+      if (spotifyBilder.size > 20) spotifyBilder.delete(spotifyBilder.keys().next().value);
+    }
+    box.append(img);
+  }
+  return box;
+}
+
+/** spotify: h = 1 Cover links + Text/Tasten rechts, Balken unten; h ≥ 2 Cover oben, darunter Text, Fortschritt, Tasten (8) */
+function spotifyInhalt(k, p, B, H, f, echt) {
+  const aus = p.s === 'aus' || !p.s;
+  const fehler = p.err ? String(p.err) : '';
+  const quer = k.h === 1;
+  const tpx = grenze(Math.round(f.wert * 0.8), 14, 34);
+  const apx = grenze(Math.round(tpx * 0.8), 12, 28);
+  const kpx = grenze(Math.round(f.sym * 0.5), 18, 48);
+  const dis = new Set(Array.isArray(p.dis) ? p.dis.map(String) : []);
+  const logo = symbolCode('spotify') || symbolCode('music');
+  const titel = el('div', { class: 'dv-sp-titel', style: { fontSize: tpx + 'px' } },
+    el('span', { class: 'dv-sym dv-sp-logo', text: glyphe(logo) }),
+    el('span', { class: 'dv-sp-text', text: aus ? 'Kein Gerät aktiv' : String(p.t || '') }));
+  // Fehler ersetzt die Interpretenzeile (rot)
+  const zeile2 = fehler ? el('div', { class: 'dv-sp-zeile dv-sp-fehler', text: fehler, style: { fontSize: apx + 'px' } })
+    : aus ? null : el('div', { class: 'dv-sp-zeile', text: String(p.a || ''), style: { fontSize: apx + 'px' } });
+  const taste = (sym, gesperrt) => el('span', { class: 'dv-sp-taste' + (gesperrt ? ' aus' : ''), text: glyphe(symbolCode(sym)), style: { fontSize: kpx + 'px' } });
+  const spielt = p.s === 'play';
+  const tasten = aus
+    ? el('div', { class: 'dv-sp-tasten' }, el('span', { class: 'dv-sp-geraet', text: 'Gerät wählen', style: { fontSize: apx + 'px' } }))
+    : el('div', { class: 'dv-sp-tasten' }, taste('backward-step', dis.has('prev')),
+      taste(spielt ? 'pause' : 'play', dis.has(spielt ? 'pause' : 'play')), taste('forward-step', dis.has('next')));
+  const len = Math.max(0, zahl(p.len, 0));
+  const jetzt = Date.now() / 1000;
+  const pos = grenze(zahl(p.pos, 0) + (spielt ? Math.max(0, jetzt - zahl(p.ts, jetzt)) : 0), 0, len || 0);
+  const balken = aus ? null : el('div', { class: 'dv-sp-balken' },
+    el('div', { class: 'dv-sp-balken-voll', style: { width: (len > 0 ? pos / len * 100 : 0).toFixed(1) + '%' } }));
+  const box = el('div', { class: 'dv-sp' + (quer ? ' quer' : '') });
+  const pad = 12;
+  if (quer) {
+    const cg = H - 2 * pad - 8;
+    box.append(aus || cg < 24 ? null : spotifyCover(k, p, cg, echt),
+      el('div', { class: 'dv-sp-rechts' }, titel, zeile2, tasten), balken);
+  } else {
+    const textH = Math.round(tpx * ZEILE_TEXT) + (zeile2 ? Math.round(apx * ZEILE_TEXT) : 0) + Math.round(kpx * 1.2) + (balken ? 4 : 0) + 4 * 6;
+    const cg = Math.min(B - 2 * pad, H - 2 * pad - textH);
+    box.append(aus || cg < 24 ? null : spotifyCover(k, p, cg, echt), titel, zeile2, balken, tasten);
+  }
+  return [box];
+}
+
 /** kalender: 1 × 1 nächster Termin, größer Liste mit Tagesüberschriften (Vorgabe 5) */
 function kalenderInhalt(k, p, B, H, f) {
   const box = el('div', { class: 'dv-kal' });
@@ -1254,7 +1368,7 @@ function kalenderInhalt(k, p, B, H, f) {
   return [box];
 }
 
-/** energie / balken / linie / kalender / kamera */
+/** energie / balken / linie / kalender / kamera / spotify */
 function spezialElement(k, breite, hoehe, f) {
   const bg = k.farbe >= 0 ? k.farbe : FARBE_KACHEL;
   const tf = textFarbe(bg);
@@ -1268,9 +1382,10 @@ function spezialElement(k, breite, hoehe, f) {
   const d = vorschauDaten(k);
   const p = istObjekt(d.paket) ? d.paket : {};
   const inhalt = k.typ === 'energie' ? energieInhalt(k, p, breite, hoehe, f, tf)
-    : DIAGRAMM.has(k.typ) ? diagrammInhalt(k, p, breite, hoehe, f, tf) : kalenderInhalt(k, p, breite, hoehe, f);
+    : k.typ === 'spotify' ? spotifyInhalt(k, p, breite, hoehe, f, !d.beispiel)
+      : DIAGRAMM.has(k.typ) ? diagrammInhalt(k, p, breite, hoehe, f, tf) : kalenderInhalt(k, p, breite, hoehe, f);
   e.append(...inhalt.filter(Boolean));
-  const belegt = k.typ === 'kalender' || hatQuellen(k);
+  const belegt = k.typ === 'kalender' || k.typ === 'spotify' || hatQuellen(k);
   if (d.beispiel && belegt) e.append(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: d.fehler || 'Beispieldaten (keine Antwort von Symcon)' }));
   return e;
 }
@@ -1292,7 +1407,7 @@ function kachelElement(k, breite, hoehe, f, wert) {
   let cp = (an && symAn) ? symAn : (sym || symAn);
   if (erg && erg.regel.symbol && symbolCode(erg.regel.symbol)) cp = symbolCode(erg.regel.symbol);
   // frei ohne Variable: kein Wert (Vorgabe 4.2); Taster nie
-  const hatWert = k.typ !== 'taster' && !(k.typ === 'frei' && !(k.variable > 0));
+  const hatWert = k.typ !== 'taster' && k.typ !== 'spotify_fav' && !(k.typ === 'frei' && !(k.variable > 0));
   const z2 = o.zeile2 || '';
   const z2px = Math.max(14, Math.round(f.wert * 0.7));
   const tr = trendFuer(k);
@@ -1646,6 +1761,10 @@ const VORLAGEN = [
     kachel: () => ({ typ: 'kalender', text: 'Termine', symbol: 'calendar-days', b: 2, optionen: { kalender: kalenderStandard() } }) },
   { name: 'Kamera', info: 'Standbild, Antippen = Vollbild', symbol: 'camera',
     kachel: () => ({ typ: 'kamera', text: '', symbol: 'camera', b: 2, optionen: { kamera: kameraStandard() } }) },
+  { name: 'Spotify', info: 'Titel, Cover, Tasten, Vollbild', symbol: 'music',
+    kachel: () => ({ typ: 'spotify', text: '', symbol: 'music', b: 2, h: 2, optionen: { spotify: spotifyStandard() } }) },
+  { name: 'Spotify-Favorit', info: 'Tippen spielt Playlist/Album', symbol: 'music',
+    kachel: () => ({ typ: 'spotify_fav', text: 'Favorit', symbol: 'music', optionen: { spotify: spotifyFavStandard() } }) },
 ];
 
 function vorlageKachel(v) {
@@ -2561,6 +2680,91 @@ function kameraAbschnitt(c, k) {
         : 'Vorschau holt das Bild über den WebHook, im eingestellten Intervall, solange es sichtbar ist. Antippen auf dem Display = Vollbild.' }));
 }
 
+/** Abschnitt „Spotify“ bzw. „Spotify-Favorit“ (schnittstelle-kacheln-4.md 9) */
+function spotifyAbschnitt(c, k) {
+  const fav = k.typ === 'spotify_fav';
+  c.append(el('div', { class: 'einst-abschnitt', text: fav ? 'Spotify-Favorit' : 'Spotify' }));
+  const sp = k.optionen.spotify || (fav ? spotifyFavStandard() : spotifyStandard());
+  const setz = (fn, gruppe, extra = ['einst']) => kachelSetzen(k, () => {
+    k.optionen.spotify = k.optionen.spotify || (fav ? spotifyFavStandard() : spotifyStandard());
+    fn(k.optionen.spotify);
+  }, gruppe, extra);
+  const liste = bibliothek.spotify || [];
+  const inst = liste.find((x) => x.id === sp.instanz) || null;
+  const wahl = el('select', { onchange: (e) => setz((x) => { x.instanz = ganz(e.target.value, 0); }) },
+    el('option', { value: '0', text: liste.length ? '– Spotify-Instanz wählen –' : '– keine Spotify-Instanz –', selected: !sp.instanz }),
+    liste.map((x) => el('option', { value: String(x.id), text: `${x.name} (#${x.id})`, selected: x.id === sp.instanz })));
+  if (sp.instanz > 0 && !inst) wahl.append(el('option', { value: String(sp.instanz), text: `#${sp.instanz} (fehlt)`, selected: true }));
+  c.append(feld('Spotify-Instanz', wahl));
+  if (!liste.length) c.append(el('div', { class: 'feld-warnung', text: SPOTIFY_HINWEIS }));
+  else if (!inst) c.append(el('div', { class: 'feld-warnung', text: 'Ohne gültige Spotify-Instanz bleibt die Kachel leer (Warnung beim Speichern).' }));
+  const symconFav = inst && Array.isArray(inst.favoriten) ? inst.favoriten : [];
+
+  if (fav) {
+    const fw = el('select', { onchange: (e) => {
+      const f = symconFav[ganz(e.target.value, -1)];
+      if (!f) return;
+      aendern(() => {
+        const x = k.optionen.spotify;
+        const alt = x.name;
+        x.uri = String(f.uri || '');
+        x.name = String(f.name || '').slice(0, MAX_TEXT);
+        if (!k.text || k.text === alt || k.text === 'Favorit') k.text = x.name;
+      });
+    } },
+    el('option', { value: '-1', text: symconFav.length ? '– Favorit aus Symcon wählen –' : '– keine Favoriten in Symcon –',
+      selected: !symconFav.some((f) => f.uri === sp.uri) }),
+    symconFav.map((f, i) => el('option', { value: String(i), text: f.name || f.uri, selected: !!sp.uri && f.uri === sp.uri })));
+    c.append(feld('Favorit', fw));
+    c.append(el('div', { class: 'einst-reihe' },
+      feld('Name', el('input', { type: 'text', value: sp.name || '', maxlength: String(MAX_TEXT), style: { width: '100%' },
+        oninput: (e) => kachelSetzen(k, () => {
+          const x = k.optionen.spotify;
+          const alt = x.name;
+          x.name = e.target.value.slice(0, MAX_TEXT);
+          if (!k.text || k.text === alt) k.text = x.name;
+        }, 'spname') })),
+      feld('Spotify-URI', el('input', { type: 'text', value: sp.uri || '', spellcheck: false, autocomplete: 'off', placeholder: 'spotify:playlist:…', style: { width: '100%' },
+        oninput: (e) => kachelSetzen(k, () => { k.optionen.spotify.uri = e.target.value.trim(); }, 'spuri') }))));
+    if (!sp.uri) c.append(el('div', { class: 'feld-warnung', text: 'Favorit wählen oder Spotify-URI eintragen.' }));
+    c.append(el('p', { class: 'einst-hinweis klein', text: 'Tippen spielt den Favoriten, läuft er schon, pausiert Tippen. Solange er spielt, ist die Kachel „aktiv“ (Symbol/Farbe aktiv).' }));
+    return;
+  }
+
+  const zf = el('input', { type: 'number', min: '3', max: '60', step: '1', value: String(sp.intervall), style: { width: '100%' },
+    onchange: (e) => setz((x) => { x.intervall = grenze(ganz(e.target.value, 5), 3, 60); }) });
+  c.append(el('div', { class: 'einst-reihe' }, feld('Abfrage alle (3–60 s)', zf), el('div')));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Gilt während der Wiedergabe; bei Pause oder ohne aktives Gerät fragt Symcon alle 30 s ab.' }));
+  c.append(el('div', { class: 'energie-optionen' }, el('label', { class: 'schalter-feld' },
+    el('input', { type: 'checkbox', checked: sp.cover !== false, onchange: (e) => setz((x) => { x.cover = e.target.checked; }) }), 'Cover anzeigen')));
+  const v = vorschauDaten(k);
+  c.append(el('div', { class: v.beispiel && hatQuellen(k) ? 'feld-warnung' : 'einst-hinweis klein',
+    text: !hatQuellen(k) ? 'Vorschau mit Beispieldaten (Titel, Interpret, graues Cover).'
+      : v.beispiel ? 'Vorschau zeigt Beispieldaten' + (v.fehler ? ` (${v.fehler})` : '.')
+        : 'Vorschau mit dem aktuellen Stand aus Spotify' + (sp.cover !== false && spotifyIndex(k) < 0 ? ' – Cover erst nach „Speichern & senden“.' : '.') }));
+  const favs = Array.isArray(sp.favoriten) ? sp.favoriten : [];
+  c.append(el('div', { class: 'rollen-titel', text: `Favoriten fürs Vollbild (${favs.length}/${MAX_SPOTIFY_FAV})` }));
+  favs.forEach((f, i) => {
+    c.append(el('div', { class: 'einst-reihe sp-fav' },
+      el('input', { type: 'text', value: f.name, maxlength: String(MAX_TEXT), placeholder: 'Name',
+        oninput: (e) => kachelSetzen(k, () => { k.optionen.spotify.favoriten[i].name = e.target.value.slice(0, MAX_TEXT); }, 'spfn' + i) }),
+      el('input', { type: 'text', value: f.uri, placeholder: 'spotify:playlist:…', spellcheck: false, autocomplete: 'off',
+        oninput: (e) => kachelSetzen(k, () => { k.optionen.spotify.favoriten[i].uri = e.target.value.trim(); }, 'spfu' + i) }),
+      el('button', { class: 'knopf knopf-klein', text: '✕', title: 'Favorit entfernen',
+        onclick: () => setz((x) => { x.favoriten.splice(i, 1); }) })));
+  });
+  c.append(el('div', { class: 'knopf-reihe' },
+    el('button', { class: 'knopf knopf-klein', text: 'Favorit hinzufügen', disabled: favs.length >= MAX_SPOTIFY_FAV,
+      onclick: () => setz((x) => { if (x.favoriten.length < MAX_SPOTIFY_FAV) x.favoriten.push({ uri: '', name: '' }); }) }),
+    el('button', { class: 'knopf knopf-klein', text: 'Aus Symcon übernehmen', disabled: !symconFav.length,
+      title: symconFav.length ? 'Favoriten aus dem Profil der Variable „Favorite“ der Spotify-Instanz übernehmen (höchstens 12)'
+        : 'Die gewählte Spotify-Instanz hat keine Favoriten',
+      onclick: () => setz((x) => {
+        x.favoriten = symconFav.slice(0, MAX_SPOTIFY_FAV).map((f) => ({ uri: String(f.uri || ''), name: String(f.name || '').slice(0, MAX_TEXT) }));
+      }) })));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Leer = die Favoriten der Spotify-Instanz in Symcon (Profil der Variable „Favorite“). Gerätewahl und Favoriten öffnen sich auf dem Display im Vollbild (Antippen von Cover/Text).' }));
+}
+
 /** Einstellungsfeld „Kopfzeile“ (schnittstelle-kacheln-3.md 4.1) */
 function renderKopfEinstellungen(c) {
   $('#einstTitel').textContent = 'Kopfzeile';
@@ -2633,13 +2837,16 @@ function renderEinstellungen() {
     }),
   })))));
   const spezial = SPEZIAL.has(k.typ);
+  const ohneVariable = spezial || k.typ === 'spotify_fav';
 
-  // Beschriftung
-  const zaehler = el('div', { class: 'zaehler', text: `${k.text.length}/${MAX_TEXT}` });
-  c.append(feld(spezial ? 'Überschrift' : 'Beschriftung', el('input', {
-    type: 'text', value: k.text, maxlength: String(MAX_TEXT),
-    oninput: (e) => { zaehler.textContent = `${e.target.value.length}/${MAX_TEXT}`; kachelSetzen(k, () => { k.text = e.target.value.slice(0, MAX_TEXT); }, 'text'); },
-  }), zaehler));
+  // Beschriftung (Spotify-Kachel zeigt keine Überschrift)
+  if (k.typ !== 'spotify') {
+    const zaehler = el('div', { class: 'zaehler', text: `${k.text.length}/${MAX_TEXT}` });
+    c.append(feld(spezial ? 'Überschrift' : 'Beschriftung', el('input', {
+      type: 'text', value: k.text, maxlength: String(MAX_TEXT),
+      oninput: (e) => { zaehler.textContent = `${e.target.value.length}/${MAX_TEXT}`; kachelSetzen(k, () => { k.text = e.target.value.slice(0, MAX_TEXT); }, 'text'); },
+    }), zaehler));
+  }
 
   // Zeile 2
   if (!spezial) {
@@ -2654,8 +2861,8 @@ function renderEinstellungen() {
     }), zaehler2));
   }
 
-  // Variable (bei energie/balken/kalender nicht nötig: Quellen in den Abschnitten unten)
-  if (!spezial) {
+  // Variable (bei energie/balken/kalender/spotify nicht nötig: Quellen in den Abschnitten unten)
+  if (!ohneVariable) {
     const label = k.typ === 'taster' ? 'Variable (optional, für Symbol aktiv)'
       : k.typ === 'frei' ? 'Variable (optional, für Wert, Zustände, Trend)' : 'Variable';
     const variableSetzen = (id, o) => {
@@ -2693,7 +2900,7 @@ function renderEinstellungen() {
     c.append(el('div', { class: 'einst-reihe' },
       farbFeld('Farbe', k.farbe, FARBE_KACHEL, (v) => kachelSetzen(k, () => { k.farbe = v; }, 'farbe')),
       farbFeld('Farbe aktiv', k.farbe_aktiv, FARBE_AKTIV, (v) => kachelSetzen(k, () => { k.farbe_aktiv = v; }, 'farbe_aktiv'))));
-    if (k.typ !== 'schalter' && k.typ !== 'dimmer') {
+    if (k.typ !== 'schalter' && k.typ !== 'dimmer' && k.typ !== 'spotify_fav') {
       c.append(el('div', { class: 'zaehler', style: { textAlign: 'left' }, text: '„aktiv“ (Farbe) gilt nur bei Schalter und Dimmer.' }));
     }
   }
@@ -2712,11 +2919,12 @@ function renderEinstellungen() {
     if (k.max <= k.min) c.append(el('div', { class: 'feld-fehler', text: 'Max muss größer als Min sein (Display nimmt sonst Min + 100).' }));
   }
 
-  if (!spezial) { zustaendeAbschnitt(c, k); trendAbschnitt(c, k); }
+  if (!ohneVariable) { zustaendeAbschnitt(c, k); trendAbschnitt(c, k); }
   if (k.typ === 'energie') energieAbschnitt(c, k);
   if (DIAGRAMM.has(k.typ)) diagrammAbschnitt(c, k);
   if (k.typ === 'kalender') kalenderAbschnitt(c, k);
   if (k.typ === 'kamera') kameraAbschnitt(c, k);
+  if (k.typ === 'spotify' || k.typ === 'spotify_fav') spotifyAbschnitt(c, k);
 
   // Position und Größe
   c.append(el('div', { class: 'einst-abschnitt', text: 'Position und Größe' }));
@@ -2954,6 +3162,11 @@ async function laden() {
         .sort((a, b) => a.pfad.localeCompare(b.pfad, 'de')),
       kalender: (Array.isArray(bv.kalender) ? bv.kalender : []).filter((x) => x && Number(x.id) > 0)
         .map((x) => ({ id: Number(x.id), name: String(x.name == null ? '' : x.name) })),
+      // Spotify-Instanzen mit Favoriten aus dem Profil (kacheln-4 2, 9)
+      spotify: (Array.isArray(bv.spotify) ? bv.spotify : []).filter((x) => x && Number(x.id) > 0)
+        .map((x) => ({ id: Number(x.id), name: String(x.name == null ? '' : x.name),
+          favoriten: (Array.isArray(x.favoriten) ? x.favoriten : []).filter(istObjekt)
+            .map((f) => ({ uri: String(f.uri == null ? '' : f.uri), name: String(f.name == null ? '' : f.name) })).filter((f) => f.uri) })),
       objekte: (Array.isArray(bib.value.objekte) ? bib.value.objekte : [])
         .filter((o) => o && Number(o.id) > 0)
         .map((o) => ({ ...o, id: Number(o.id), name: o.name == null ? '' : String(o.name), pfad: o.pfad == null ? '' : String(o.pfad),

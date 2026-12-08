@@ -3,7 +3,8 @@
  *
  *  - mehrere Seiten (Wischen), jede mit eigenem Raster 2x2 .. 8x8
  *  - Kacheltypen: schalter, anzeige, taster, dimmer, frei, kalender,
- *    energie (ui_energie.c), balken/linie (ui_diagramm.c), kamera (ui_kamera.c);
+ *    energie (ui_energie.c), balken/linie (ui_diagramm.c), kamera (ui_kamera.c),
+ *    spotify (ui_spotify.c), spotify_fav (wie taster);
  *    unbekannte Typen wie anzeige
  *  - Kacheln koennen mehrere Zellen ueberspannen (b, h)
  *  - optional: Zeile 2 (z2), Inline-Trend (trend), Farbe/Symbol aus Zustandsregeln
@@ -18,6 +19,7 @@
 #include "ui_energie.h"
 #include "ui_diagramm.h"
 #include "ui_kamera.h"
+#include "ui_spotify.h"
 #include "board.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
@@ -51,10 +53,12 @@ typedef enum {
     KT_ENERGIE,     /* "energie", Inhalt in ui_energie.c */
     KT_DIAGRAMM,    /* "balken" und "linie", Inhalt in ui_diagramm.c */
     KT_KAMERA,      /* "kamera", Inhalt in ui_kamera.c */
+    KT_SPOTIFY,     /* "spotify", Inhalt in ui_spotify.c */
+    KT_SPOTIFY_FAV, /* "spotify_fav": wie taster (aktion "1"), "an" = Favorit spielt */
 } kachel_typ_t;
 
 /* Typen, deren Inhalt ein eigenes Modul nach dem Layout erzeugt */
-#define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA)
+#define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA || (t) == KT_SPOTIFY)
 
 /* Inline-Trend: 48 Werte 0..1000 aus <topic>/trend/<id> */
 #define TREND_N 48
@@ -348,7 +352,8 @@ static void kachel_darstellen(int id)
         return;
     }
     const wert_t *w = &s_wert[id];
-    bool aktiv = w->gueltig && w->an && (k->typ == KT_SCHALTER || k->typ == KT_DIMMER);
+    bool aktiv = w->gueltig && w->an
+              && (k->typ == KT_SCHALTER || k->typ == KT_DIMMER || k->typ == KT_SPOTIFY_FAV);
     uint32_t bg = aktiv ? k->farbe_an : k->farbe;
     if (w->gueltig && w->f >= 0) {
         bg = (uint32_t)w->f & 0xffffff;   /* Farbe aus Zustandsregel */
@@ -577,6 +582,7 @@ static void kachel_event(lv_event_t *e)
         kachel_darstellen(id);
         break;
     case KT_TASTER:
+    case KT_SPOTIFY_FAV:   /* Modul spielt den Favoriten bzw. pausiert */
         mqtt_aktion(id, "1");
         break;
     case KT_FREI:
@@ -811,12 +817,14 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
            : strcmp(typ, "energie") == 0  ? KT_ENERGIE
            : (strcmp(typ, "balken") == 0 || strcmp(typ, "linie") == 0) ? KT_DIAGRAMM
            : strcmp(typ, "kamera") == 0   ? KT_KAMERA
+           : strcmp(typ, "spotify") == 0  ? KT_SPOTIFY
+           : strcmp(typ, "spotify_fav") == 0 ? KT_SPOTIFY_FAV
            : KT_ANZEIGE;   /* "anzeige" und unbekannte Typen: nur anzeigen */
     k->tap      = cJSON_IsTrue(cJSON_GetObjectItem(kj, "tap"));
     if (k->typ == KT_ENERGIE) {
         k->tap = cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "energie"), "umschalten"));
-    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA) {
-        k->tap = false;   /* Diagramm: kein Tippen; Kamera: Vollbild in ui_kamera.c */
+    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA || k->typ == KT_SPOTIFY) {
+        k->tap = false;   /* Diagramm: kein Tippen; Kamera/Spotify: Vollbild im eigenen Modul */
     }
     k->cfg      = kj;
     int b = zahl(kj, "b", 1), h = zahl(kj, "h", 1);
@@ -833,6 +841,7 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
 
     /* Knopf nur, wenn Tippen etwas ausloest */
     bool knopf = k->typ == KT_SCHALTER || k->typ == KT_TASTER || k->typ == KT_DIMMER
+              || k->typ == KT_SPOTIFY_FAV
               || ((k->typ == KT_FREI || k->typ == KT_ENERGIE) && k->tap);
     lv_obj_t *o = knopf ? lv_button_create(raster) : lv_obj_create(raster);
     k->obj = o;
@@ -906,6 +915,9 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     z2_erstellen(k, kj, f);
     if (!schrift_symbol_utf8(text(kj, "icon"), k->sym)) {
         k->sym[0] = 0;
+        if (k->typ == KT_SPOTIFY_FAV) {
+            schrift_symbol_utf8("music", k->sym);   /* Standardsymbol laut Vertrag */
+        }
     }
     if (!schrift_symbol_utf8(text(kj, "icon_an"), k->sym_an)) {
         k->sym_an[0] = 0;
@@ -916,7 +928,7 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     lv_label_set_text(k->icon_lbl, k->sym[0] ? k->sym : k->sym_an);
     lv_obj_set_style_text_font(k->icon_lbl, f.icon, 0);
     sichtbar(k->icon_lbl, k->sym[0] || k->sym_an[0]);
-    if (k->typ != KT_TASTER) {
+    if (k->typ != KT_TASTER && k->typ != KT_SPOTIFY_FAV) {
         k->wert_lbl = lv_label_create(o);
         lv_obj_set_style_text_font(k->wert_lbl, f.wert, 0);
     }
@@ -1346,6 +1358,7 @@ void ui_konfig_uebernehmen(const char *json)
         case KT_ENERGIE:  ui_energie_freigeben(k->griff);  break;
         case KT_DIAGRAMM: ui_diagramm_freigeben(k->griff); break;
         case KT_KAMERA:   ui_kamera_freigeben(k->griff);   break;
+        case KT_SPOTIFY:  ui_spotify_freigeben(k->griff);  break;
         default:          break;
         }
         k->griff = NULL;
@@ -1487,6 +1500,7 @@ void ui_konfig_uebernehmen(const char *json)
             case KT_ENERGIE:  k->griff = ui_energie_erzeugen(k->obj, "energie", k->cfg); break;
             case KT_DIAGRAMM: k->griff = ui_diagramm_erzeugen(k->obj, k->cfg);          break;
             case KT_KAMERA:   k->griff = ui_kamera_erzeugen(k->obj, k->cfg);            break;
+            case KT_SPOTIFY:  k->griff = ui_spotify_erzeugen(k->obj, k->cfg);           break;
             default:          break;
             }
         }
@@ -1550,6 +1564,22 @@ void ui_diagramm_setzen(int id, const cJSON *paket)
         return;
     }
     ui_diagramm_paket(s_k[id].griff, paket);
+}
+
+void ui_spotify_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || s_k[id].typ != KT_SPOTIFY || !s_k[id].griff) {
+        return;
+    }
+    ui_spotify_paket(s_k[id].griff, paket);
+}
+
+void ui_spotify_liste_setzen(int id, const cJSON *liste)
+{
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || s_k[id].typ != KT_SPOTIFY || !s_k[id].griff) {
+        return;
+    }
+    ui_spotify_liste(s_k[id].griff, liste);
 }
 
 void ui_kalender_setzen(int id, const cJSON *paket)

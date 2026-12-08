@@ -15,6 +15,8 @@ declare(strict_types=1);
  *   <basis>/energie/<id>  Symcon -> Display  Energie-Pakete (docs/energie-kacheln.md 2.2)
  *   <basis>/diagramm/<id> Symcon -> Display  Balken-/Liniendiagramm (docs/schnittstelle-kacheln-3.md 3.3, retained)
  *   <basis>/kalender/<id> Symcon -> Display  {"v":1,"ts":..,"t":[{"s","e","g","ti","o","f"}]} (retained)
+ *   <basis>/spotify/<id>  Symcon -> Display  Spotify-Zustand (docs/schnittstelle-kacheln-4.md 4, retained)
+ *   <basis>/spotify/<id>/liste  Symcon -> Display  Geraete/Favoriten fuers Vollbild (nicht retained)
  *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","text":"..","zeit":1733500000} Kopfzeile (retained)
  *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl
  *   <basis>/hallo         Display -> Symcon  Display ist (neu) verbunden -> alles senden
@@ -58,7 +60,7 @@ class ESP32P4Display extends IPSModule
     private const MAX_TEXT = 47;
     private const MAX_SYMBOL = 63;
     private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'linie',
-        'kalender', 'kamera'];
+        'kalender', 'kamera', 'spotify', 'spotify_fav'];
 
     /** Archive Control (Kerninstanz) und Modul "Kalender" (Ordner Kalender/) */
     private const ARCHIV_MODUL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
@@ -96,6 +98,21 @@ class ESP32P4Display extends IPSModule
     /** Kamera (docs/schnittstelle-kacheln-3.md 5) */
     private const KAMERA_MAX = 1280;
     private const KAMERA_MAX_BYTES = 8 * 1024 * 1024;
+
+    /** Spotify (docs/schnittstelle-kacheln-4.md): Symcon-Modul "Spotify" (Praefix SPO) */
+    private const SPOTIFY_MODUL = '{DCC40FC6-4447-AA1A-E3E5-B5F32DF81806}';
+    private const SPOTIFY_MAX_FAV = 12;
+    private const SPOTIFY_TEXT = 80;
+    /** Abfrage bei Pause/ohne Geraet (s) und Mindestalter des Zwischenspeichers (s) */
+    private const SPOTIFY_RUHE = 30;
+    private const SPOTIFY_CACHE = 2.0;
+    /** Variablen der Spotify-Instanz, deren Aenderung sofort neu abfragen laesst (3) */
+    private const SPOTIFY_IDENTS = ['CurrentTrack', 'Action', 'Volume', 'Device'];
+    /** actions.disallows -> Kurzname in "dis" (4) */
+    private const SPOTIFY_DIS = ['skipping_prev' => 'prev', 'skipping_next' => 'next', 'seeking' => 'seek',
+        'toggling_shuffle' => 'sh', 'toggling_repeat_context' => 'rp', 'toggling_repeat_track' => 'rp',
+        'pausing' => 'pause', 'resuming' => 'play'];
+    private const SPOTIFY_ANMELDEN = 'Spotify neu anmelden (Symcon-Modul → Registrieren)';
 
     /** Kopfzeile: Schalter mit Standardwert (docs/schnittstelle-kacheln-3.md 4) */
     private const KOPF_SCHALTER = ['zeigen' => true, 'titel' => true, 'uhr' => true, 'sekunden' => false,
@@ -139,6 +156,7 @@ class ESP32P4Display extends IPSModule
         $this->RegisterTimer('Takt5', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerTakt5\', 0);');
         $this->RegisterTimer('EnergieTakt', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerEnergie\', 0);');
         $this->RegisterTimer('Mitternacht', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerMitternacht\', 0);');
+        $this->RegisterTimer('SpotifyTakt', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'SpotifyTakt\', 0);');
     }
 
     public function ApplyChanges()
@@ -175,6 +193,11 @@ class ESP32P4Display extends IPSModule
                 }
             } elseif ($typ === 'kalender') {
                 $vids[] = $this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0));
+            } elseif ($typ === 'spotify' || $typ === 'spotify_fav') {
+                // CurrentTrack/Action/Volume/Device der Spotify-Instanz -> sofort neu abfragen (kacheln-4 3)
+                foreach (self::SPOTIFY_IDENTS as $ident) {
+                    $vids[] = $this->spotifyVariable($this->spotifyOptionen($o)['instanz'], $ident);
+                }
             }
         }
         foreach ($vids as $vid) {
@@ -235,6 +258,13 @@ class ESP32P4Display extends IPSModule
         $kopf = $this->kopf();
         if ($SenderID === $kopf['temperatur'] || $SenderID === $kopf['text']) {
             $this->kopfSenden();
+        }
+        // Variable einer genutzten Spotify-Instanz: in 500 ms neu abfragen (entprellt)
+        $eltern = IPS_ObjectExists($SenderID) ? (int) IPS_GetParent($SenderID) : 0;
+        $spotifyGenutzt = $eltern > 0 ? $this->spotifyNutzung($this->kacheln()) : [];
+        if (isset($spotifyGenutzt[$eltern])) {
+            $this->spotifyPlanen($eltern, 0.5, true);
+            $this->spotifyTimerSetzen();
         }
         $energieOffen = [];
         foreach ($this->kacheln() as $id => $k) {
@@ -400,6 +430,9 @@ class ESP32P4Display extends IPSModule
                 break;
             case 'TimerMitternacht':
                 $this->mitternacht();
+                break;
+            case 'SpotifyTakt':
+                $this->spotifyTakt();
                 break;
             default:
                 throw new Exception('Unbekannte Aktion: ' . $Ident);
@@ -724,6 +757,11 @@ class ESP32P4Display extends IPSModule
                     $this->energieSenden($id, $k, true);
                 }
                 break;
+
+            case 'spotify':
+            case 'spotify_fav':
+                $this->spotifyAktion($id, $k, $payload);
+                break;
         }
     }
 
@@ -806,7 +844,7 @@ class ESP32P4Display extends IPSModule
         return is_array($o) ? $o : [];
     }
 
-    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera. */
+    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify. */
     private function konfigZusatz(array $eintrag, array $k): array
     {
         $o = $this->optionen($k);
@@ -880,6 +918,17 @@ class ESP32P4Display extends IPSModule
                 'intervall' => $kam['intervall'],
                 'voll'      => $kam['vollbild_intervall'],
             ];
+        } elseif ($typ === 'spotify') {
+            // kacheln-4 7: Cover-Pfad mit Token (fehlt bei cover = false), Port des WebServers
+            $sp = $this->spotifyOptionen($o);
+            $eintrag['spotify'] = [];
+            if ($sp['cover']) {
+                $eintrag['spotify']['cover'] = $this->hookPfad() . '?cover=' . (int) $eintrag['id'] . '&k=' . $this->kameraToken();
+            }
+            $eintrag['spotify']['port'] = $this->webPort();
+            $eintrag['spotify']['fav'] = 0;
+        } elseif ($typ === 'spotify_fav') {
+            $eintrag['spotify'] = ['fav' => 1];
         }
         return $eintrag;
     }
@@ -927,6 +976,10 @@ class ESP32P4Display extends IPSModule
             case 'kalender':
                 $this->kalenderSenden($id, $k);
                 break;
+            case 'spotify':
+            case 'spotify_fav':
+                $this->spotifyKachelSenden($id, $k, $erzwingen);
+                break;
         }
     }
 
@@ -964,6 +1017,15 @@ class ESP32P4Display extends IPSModule
         $this->SetTimerInterval('Takt5', $takt5 ? $this->bisTakt5() : 0);
         $this->SetTimerInterval('Mitternacht', $mitternacht ? $this->bisMitternacht() : 0);
         $this->SetTimerInterval('EnergieTakt', 0);
+
+        // Spotify: jede genutzte Instanz in 2 s erstmals abfragen, danach plant spotifyTakt() selbst
+        $faellig = [];
+        foreach (array_keys($this->spotifyNutzung($this->kacheln())) as $inst) {
+            $faellig[(string) $inst] = microtime(true) + 2.0;
+        }
+        $this->SetBuffer('SpotifyFaellig', (string) json_encode((object) $faellig));
+        $this->SetBuffer('SpotifyFrisch', '{}');
+        $this->spotifyTimerSetzen();
     }
 
     /** Alle 5 min: Trends (nur geaenderte), Diagramme, Energie im Modus "tag". */
@@ -2247,6 +2309,952 @@ class ESP32P4Display extends IPSModule
         return $jpeg;
     }
 
+    // ---- Spotify (docs/schnittstelle-kacheln-4.md) ---------------------
+
+    /** Instanzen des Symcon-Moduls "Spotify" (leer, wenn nicht installiert). */
+    private function spotifyInstanzen(): array
+    {
+        try {
+            $ids = @IPS_GetInstanceListByModuleID(self::SPOTIFY_MODUL);
+        } catch (Throwable $e) {
+            $ids = [];
+        }
+        $aus = [];
+        foreach (is_array($ids) ? $ids : [] as $id) {
+            $id = (int) $id;
+            if ($id > 0 && IPS_InstanceExists($id)) {
+                $aus[] = $id;
+            }
+        }
+        return $aus;
+    }
+
+    /** Ist $inst eine vorhandene Instanz des Spotify-Moduls? */
+    private function spotifyInstanzOk(int $inst): bool
+    {
+        if ($inst <= 0 || !IPS_InstanceExists($inst)) {
+            return false;
+        }
+        try {
+            $i = IPS_GetInstance($inst);
+        } catch (Throwable $e) {
+            return false;
+        }
+        return strcasecmp((string) ($i['ModuleInfo']['ModuleID'] ?? ''), self::SPOTIFY_MODUL) === 0;
+    }
+
+    /** Fehlertext, wenn die Instanz nicht nutzbar ist. */
+    private function spotifyInstanzFehler(int $inst): string
+    {
+        if ($inst <= 0) {
+            return 'Keine Spotify-Instanz gewählt';
+        }
+        if (!$this->spotifyInstanzOk($inst)) {
+            return 'Spotify-Instanz #' . $inst . ' fehlt';
+        }
+        if (!function_exists('SPO_MakeAPIRequest')) {
+            return 'Symcon-Modul Spotify fehlt';
+        }
+        return '';
+    }
+
+    /** Variable der Spotify-Instanz per Ident (0 = keine). */
+    private function spotifyVariable(int $inst, string $ident): int
+    {
+        if (!$this->spotifyInstanzOk($inst)) {
+            return 0;
+        }
+        try {
+            $vid = @IPS_GetObjectIDByIdent($ident, $inst);
+        } catch (Throwable $e) {
+            return 0;
+        }
+        return (is_int($vid) && $vid > 0 && IPS_VariableExists($vid)) ? $vid : 0;
+    }
+
+    /** optionen.spotify normalisiert (2); enthaelt die Felder beider Typen. */
+    private function spotifyOptionen(array $o): array
+    {
+        $sp = is_array($o['spotify'] ?? null) ? $o['spotify'] : [];
+        $intervall = isset($sp['intervall']) && is_numeric($sp['intervall']) ? (int) $sp['intervall'] : 5;
+        $fav = [];
+        foreach (is_array($sp['favoriten'] ?? null) ? $sp['favoriten'] : [] as $f) {
+            if (count($fav) >= self::SPOTIFY_MAX_FAV) {
+                break;
+            }
+            if (is_array($f) && is_string($f['uri'] ?? null) && trim($f['uri']) !== '') {
+                $fav[] = ['uri' => trim($f['uri']), 'name' => is_string($f['name'] ?? null) ? $f['name'] : ''];
+            }
+        }
+        return [
+            'instanz'   => isset($sp['instanz']) && is_numeric($sp['instanz']) ? max(0, (int) $sp['instanz']) : 0,
+            'intervall' => max(3, min(60, $intervall)),
+            'cover'     => !array_key_exists('cover', $sp) || !empty($sp['cover']),
+            'favoriten' => $fav,
+            'uri'       => is_string($sp['uri'] ?? null) ? trim($sp['uri']) : '',
+            'name'      => is_string($sp['name'] ?? null) ? $sp['name'] : '',
+        ];
+    }
+
+    /** Genutzte Spotify-Instanzen: Instanz => kleinstes Intervall der spotify-Kacheln (0 = nur Favoriten-Kacheln). */
+    private function spotifyNutzung(array $kacheln): array
+    {
+        $n = [];
+        foreach ($kacheln as $k) {
+            $typ = (string) ($k['Typ'] ?? '');
+            if ($typ !== 'spotify' && $typ !== 'spotify_fav') {
+                continue;
+            }
+            $sp = $this->spotifyOptionen($this->optionen($k));
+            $inst = $sp['instanz'];
+            if ($inst <= 0) {
+                continue;
+            }
+            $iv = $typ === 'spotify' ? $sp['intervall'] : 0;
+            if (!isset($n[$inst]) || ($iv > 0 && ($n[$inst] === 0 || $iv < $n[$inst]))) {
+                $n[$inst] = $iv;
+            }
+        }
+        return $n;
+    }
+
+    /** Text fuers Display: ohne Emoji/Steuerzeichen, hoechstens $max Zeichen (4: je <= 80). */
+    private function spotifyText($w, int $max = self::SPOTIFY_TEXT): string
+    {
+        if (!is_scalar($w)) {
+            return '';
+        }
+        $s = (string) $w;
+        if (!mb_check_encoding($s, 'UTF-8')) {
+            return '';
+        }
+        $s = (string) preg_replace('/[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2B00}-\x{2BFF}\x{FE00}-\x{FE0F}\x{200D}\x{E0000}-\x{E007F}]/u', '', $s);
+        $s = (string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $s);
+        $s = trim((string) preg_replace('/ {2,}/', ' ', $s));
+        return mb_substr($s, 0, $max, 'UTF-8');
+    }
+
+    /** Fehlermeldung des Spotify-Moduls/der Web-API in einen kurzen Text fuers Display umsetzen (3). */
+    private function spotifyFehlerText(string $m): string
+    {
+        $m = trim($m);
+        if (preg_match('/\b401\b|invalid_grant|invalid_client|access.?token|refresh.?token|token expired|unauthori[sz]ed/i', $m) === 1) {
+            return self::SPOTIFY_ANMELDEN;
+        }
+        if (preg_match('/premium/i', $m) === 1) {
+            return 'Spotify Premium nötig';
+        }
+        if (preg_match('/NO_ACTIVE_DEVICE|no active device/i', $m) === 1) {
+            return 'Kein Gerät aktiv';
+        }
+        if (preg_match('/\b429\b|rate.?limit/i', $m) === 1) {
+            return 'Spotify: zu viele Anfragen';
+        }
+        return $this->spotifyText('Spotify: ' . ($m !== '' ? $m : 'Fehler'));
+    }
+
+    /**
+     * Funktion des Spotify-Moduls (oder RequestAction) gekapselt aufrufen: Warnungen und Ausnahmen
+     * werden zum Fehlertext. Rueckgabe: '' = ok, sonst Fehlertext.
+     */
+    private function spotifyAufruf(string $funktion, array $argumente, &$ergebnis = null): string
+    {
+        $ergebnis = null;
+        if (!function_exists($funktion)) {
+            return 'Symcon-Modul Spotify fehlt (' . $funktion . ')';
+        }
+        error_clear_last();
+        try {
+            $ergebnis = @call_user_func_array($funktion, $argumente);
+        } catch (Throwable $e) {
+            return $this->spotifyFehlerText($e->getMessage());
+        }
+        $letzter = error_get_last();
+        if (is_array($letzter)) {
+            return $this->spotifyFehlerText((string) ($letzter['message'] ?? ''));
+        }
+        if ($ergebnis === false) {
+            return 'Spotify: Befehl fehlgeschlagen';
+        }
+        return '';
+    }
+
+    /** SPO_MakeAPIRequest gekapselt; Rueckgabe roher Text ('' = keine Daten, z. B. 204) oder null mit $fehler. */
+    private function spotifyApi(int $inst, string $methode, string $pfad, string $body, string &$fehler): ?string
+    {
+        $fehler = $this->spotifyInstanzFehler($inst);
+        if ($fehler !== '') {
+            return null;
+        }
+        $r = null;
+        $fehler = $this->spotifyAufruf('SPO_MakeAPIRequest', [$inst, $methode, $pfad, $body], $r);
+        if ($fehler !== '') {
+            $this->SendDebug('Spotify', $methode . ' ' . $pfad . ': ' . $fehler, 0);
+            return null;
+        }
+        if ($r === null) {
+            return '';
+        }
+        $r = is_string($r) ? $r : (string) json_encode($r);
+        $d = json_decode($r, true);
+        if (is_array($d) && isset($d['error'])) {
+            $e = $d['error'];
+            $m = is_array($e) ? trim((string) ($e['status'] ?? '') . ' ' . (string) ($e['message'] ?? '') . ' ' . (string) ($e['reason'] ?? ''))
+                : (string) (is_scalar($e) ? $e : '') . ' ' . (string) ($d['error_description'] ?? '');
+            $fehler = $this->spotifyFehlerText($m);
+            $this->SendDebug('Spotify', $methode . ' ' . $pfad . ': ' . $m, 0);
+            return null;
+        }
+        return $r;
+    }
+
+    /** Zwischenspeicher-Datei fuer /me/player (gemeinsam fuer alle Displays, je Spotify-Instanz). */
+    private function spotifyCacheDatei(int $inst): string
+    {
+        return rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'p4display_spotify_' . $inst . '.json';
+    }
+
+    /** Zwischenspeicher lesen: ['daten' => ?array, 'fehler' => string] oder null (fehlt/aelter als SPOTIFY_CACHE). */
+    private function spotifyCacheLesen(int $inst): ?array
+    {
+        $datei = $this->spotifyCacheDatei($inst);
+        if (!is_file($datei)) {
+            return null;
+        }
+        $c = json_decode((string) @file_get_contents($datei), true);
+        if (!is_array($c) || !is_numeric($c['zeit'] ?? null)) {
+            return null;
+        }
+        $alter = microtime(true) - (float) $c['zeit'];
+        if ($alter < 0 || $alter >= self::SPOTIFY_CACHE) {
+            return null;
+        }
+        return [
+            'daten'  => is_array($c['daten'] ?? null) ? $c['daten'] : null,
+            'fehler' => is_string($c['fehler'] ?? null) ? $c['fehler'] : '',
+        ];
+    }
+
+    /**
+     * GET /me/player einer Instanz (3): [] = kein aktives Geraet, null = Fehler ($fehler).
+     * Eine Abfrage je Instanz und SPOTIFY_CACHE Sekunden, auch ueber mehrere Displays (Datei + Semaphore).
+     */
+    private function spotifyZustand(int $inst, bool $frisch, string &$fehler): ?array
+    {
+        $fehler = '';
+        if (!$frisch) {
+            $c = $this->spotifyCacheLesen($inst);
+            if ($c !== null) {
+                $fehler = $c['fehler'];
+                return $c['daten'];
+            }
+        }
+        $sperre = 'P4DSpotify_' . $inst;
+        $gesperrt = IPS_SemaphoreEnter($sperre, 6000);
+        try {
+            if (!$frisch && $gesperrt) {
+                // inzwischen von einem anderen Display/Thread geholt?
+                $c = $this->spotifyCacheLesen($inst);
+                if ($c !== null) {
+                    $fehler = $c['fehler'];
+                    return $c['daten'];
+                }
+            }
+            $daten = null;
+            $roh = $this->spotifyApi($inst, 'GET', '/me/player?additional_types=episode', '', $fehler);
+            if ($roh !== null) {
+                if (trim($roh) === '') {
+                    $daten = [];   // 204 No Content: kein aktives Geraet
+                } else {
+                    $d = json_decode($roh, true);
+                    if (is_array($d)) {
+                        $daten = $d;
+                    } else {
+                        $fehler = 'Spotify: ungültige Antwort';
+                    }
+                }
+            }
+            @file_put_contents($this->spotifyCacheDatei($inst), (string) json_encode(
+                ['zeit' => microtime(true), 'daten' => $daten, 'fehler' => $fehler],
+                JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+            ), LOCK_EX);
+            return $daten;
+        } finally {
+            if ($gesperrt) {
+                IPS_SemaphoreLeave($sperre);
+            }
+        }
+    }
+
+    /** Leeres Paket (s = aus). */
+    private function spotifyLeer(): array
+    {
+        return ['v' => 1, 's' => 'aus', 't' => '', 'a' => '', 'al' => '', 'len' => 0, 'pos' => 0, 'ts' => time(),
+            'vol' => 0, 'vol_ok' => 0, 'sh' => 0, 'rp' => 0, 'dev' => '', 'c' => '', 'dis' => [], 'err' => ''];
+    }
+
+    /** Zuletzt gelesene Zusatzdaten einer Instanz: Titel-URI, Kontext-URI, spielt, Coverbilder. */
+    private function spotifyInfo(int $inst): array
+    {
+        $i = json_decode($this->GetBuffer('SpotifyInfo_' . $inst), true);
+        $i = is_array($i) ? $i : [];
+        return [
+            'item'    => is_string($i['item'] ?? null) ? $i['item'] : '',
+            'kontext' => is_string($i['kontext'] ?? null) ? $i['kontext'] : '',
+            'spielt'  => !empty($i['spielt']),
+            'bilder'  => is_array($i['bilder'] ?? null) ? $i['bilder'] : [],
+        ];
+    }
+
+    /** Coverbilder (nur https) absteigend nach Breite: [['url','b','h'], ...]. */
+    private function spotifyBilder($roh): array
+    {
+        $liste = [];
+        foreach (is_array($roh) ? $roh : [] as $b) {
+            if (!is_array($b) || !is_string($b['url'] ?? null) || preg_match('#^https://#i', $b['url']) !== 1) {
+                continue;
+            }
+            $liste[] = ['url' => $b['url'], 'b' => (int) ($b['width'] ?? 0), 'h' => (int) ($b['height'] ?? 0)];
+        }
+        usort($liste, function (array $x, array $y): int {
+            return $y['b'] <=> $x['b'];
+        });
+        return $liste;
+    }
+
+    /** Kleinstes Bild mit Breite >= $mass, sonst das groesste (6); '' = keins. */
+    private function spotifyBildWahl(array $bilder, int $mass): string
+    {
+        $wahl = '';
+        foreach ($bilder as $b) {   // absteigend sortiert
+            $url = is_array($b) && is_string($b['url'] ?? null) ? $b['url'] : '';
+            if ($url === '') {
+                continue;
+            }
+            if ($wahl === '' || ($mass > 0 && (int) ($b['b'] ?? 0) >= $mass)) {
+                $wahl = $url;
+            }
+        }
+        return $wahl;
+    }
+
+    /** "Gefaellt mir" fuer eine Titel-URI: nur bei Titelwechsel abfragen (4); null = unbekannt. */
+    private function spotifyLike(int $inst, string $uri): ?int
+    {
+        $c = json_decode($this->GetBuffer('SpotifyLike_' . $inst), true);
+        if (is_array($c) && ($c['uri'] ?? '') === $uri) {
+            return isset($c['like']) && is_int($c['like']) ? $c['like'] : null;
+        }
+        $fehler = '';
+        $like = null;
+        $roh = $this->spotifyApi($inst, 'GET', '/me/library/contains?uris=' . rawurlencode($uri), '', $fehler);
+        $d = $roh !== null ? json_decode($roh, true) : null;
+        if (is_array($d) && array_key_exists(0, $d) && is_bool($d[0])) {
+            $like = $d[0] ? 1 : 0;
+        }
+        $this->SetBuffer('SpotifyLike_' . $inst, (string) json_encode(['uri' => $uri, 'like' => $like], JSON_UNESCAPED_SLASHES));
+        return $like;
+    }
+
+    /** Paket <topic>/spotify/<id> (4) aus der Antwort von /me/player; legt SpotifyInfo_<inst> ab. */
+    private function spotifyPaketAus(int $inst, array $d): array
+    {
+        $p = $this->spotifyLeer();
+        $info = ['item' => '', 'kontext' => '', 'spielt' => false, 'bilder' => []];
+        $dev = is_array($d['device'] ?? null) ? $d['device'] : null;
+        if ($dev !== null) {
+            $spielt = !empty($d['is_playing']);
+            $p['s'] = $spielt ? 'play' : 'pause';
+            $item = is_array($d['item'] ?? null) ? $d['item'] : null;
+            $bilder = [];
+            if ($item !== null) {
+                $p['t'] = $this->spotifyText($item['name'] ?? '');
+                if (($item['type'] ?? '') === 'episode') {
+                    $show = is_array($item['show'] ?? null) ? $item['show'] : [];
+                    $p['a'] = $this->spotifyText($show['publisher'] ?? '');
+                    $p['al'] = $this->spotifyText($show['name'] ?? '');
+                    $bilder = is_array($item['images'] ?? null) && count($item['images']) > 0 ? $item['images'] : ($show['images'] ?? []);
+                } else {
+                    $namen = [];
+                    foreach (is_array($item['artists'] ?? null) ? $item['artists'] : [] as $ar) {
+                        if (is_array($ar) && is_scalar($ar['name'] ?? null) && (string) $ar['name'] !== '') {
+                            $namen[] = (string) $ar['name'];
+                        }
+                    }
+                    $p['a'] = $this->spotifyText(implode(', ', $namen));
+                    $album = is_array($item['album'] ?? null) ? $item['album'] : [];
+                    $p['al'] = $this->spotifyText($album['name'] ?? '');
+                    $bilder = $album['images'] ?? [];
+                }
+                $p['len'] = max(0, (int) round((float) ($item['duration_ms'] ?? 0) / 1000));
+                $info['item'] = is_string($item['uri'] ?? null) ? $item['uri'] : '';
+            }
+            $info['bilder'] = $this->spotifyBilder($bilder);
+            if (count($info['bilder']) > 0) {
+                $p['c'] = substr(md5($info['bilder'][0]['url']), 0, 8);
+            }
+            $pos = max(0, (int) floor((float) ($d['progress_ms'] ?? 0) / 1000));
+            $p['pos'] = $p['len'] > 0 ? min($pos, $p['len']) : $pos;
+            $p['ts'] = time();
+            $vol = $dev['volume_percent'] ?? null;
+            $p['vol'] = is_numeric($vol) ? max(0, min(100, (int) $vol)) : 0;
+            $p['vol_ok'] = is_numeric($vol) && ($dev['supports_volume'] ?? true) !== false ? 1 : 0;
+            $p['sh'] = !empty($d['shuffle_state']) ? 1 : 0;
+            $rp = ['off' => 0, 'context' => 1, 'track' => 2];
+            $p['rp'] = $rp[is_string($d['repeat_state'] ?? null) ? $d['repeat_state'] : 'off'] ?? 0;
+            $p['dev'] = $this->spotifyText($dev['name'] ?? '');
+            $dis = [];
+            $roh = $d['actions']['disallows'] ?? [];
+            foreach (is_array($roh) ? $roh : [] as $schluessel => $wert) {
+                $kurz = self::SPOTIFY_DIS[(string) $schluessel] ?? '';
+                if ($kurz !== '' && $wert && !in_array($kurz, $dis, true)) {
+                    $dis[] = $kurz;
+                }
+            }
+            $p['dis'] = $dis;
+            $kontext = $d['context']['uri'] ?? '';
+            $info['kontext'] = is_string($kontext) ? $kontext : '';
+            $info['spielt'] = $spielt;
+            $like = $info['item'] !== '' ? $this->spotifyLike($inst, $info['item']) : null;
+            if ($like !== null) {
+                // "like" hinter "rp" einordnen (Reihenfolge wie im Vertrag)
+                $neu = [];
+                foreach ($p as $f => $w) {
+                    $neu[$f] = $w;
+                    if ($f === 'rp') {
+                        $neu['like'] = $like;
+                    }
+                }
+                $p = $neu;
+            }
+        }
+        $this->SetBuffer('SpotifyInfo_' . $inst, (string) json_encode($info, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $p;
+    }
+
+    /** Aktuelles Paket einer Instanz; bei Fehlern das letzte gute Paket mit "err" (oder s = aus). */
+    private function spotifyPaketHolen(int $inst, bool $frisch): array
+    {
+        $fehler = $this->spotifyInstanzFehler($inst);
+        $d = null;
+        if ($fehler === '') {
+            $d = $this->spotifyZustand($inst, $frisch, $fehler);
+            if ($d === null && $fehler === '') {
+                $fehler = 'Spotify: keine Antwort';
+            }
+        }
+        if ($fehler !== '' || $d === null) {
+            $alt = json_decode($this->GetBuffer('SpotifyLetzt_' . $inst), true);
+            $p = is_array($alt) ? $alt : $this->spotifyLeer();
+            $p['err'] = $fehler;
+            return $p;
+        }
+        $p = $this->spotifyPaketAus($inst, $d);
+        $this->SetBuffer('SpotifyLetzt_' . $inst, (string) json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $p;
+    }
+
+    /** Paket fuer eine Kachel: ohne Cover (optionen.spotify.cover = false) kein Hash. */
+    private function spotifyPaketFuer(array $k, array $p): array
+    {
+        if (!$this->spotifyOptionen($this->optionen($k))['cover']) {
+            $p['c'] = '';
+        }
+        return $p;
+    }
+
+    /** Aendert sich mehr als die (vom Display selbst gezaehlte) Position? */
+    private function spotifyGeaendert(array $alt, array $neu): bool
+    {
+        foreach ($neu as $f => $w) {
+            if ($f === 'pos' || $f === 'ts') {
+                continue;
+            }
+            if (!array_key_exists($f, $alt) || $alt[$f] !== $w) {
+                return true;
+            }
+        }
+        if (count(array_diff_key($alt, $neu)) > 0) {
+            return true;
+        }
+        $posAlt = (int) ($alt['pos'] ?? 0);
+        $posNeu = (int) ($neu['pos'] ?? 0);
+        if (($neu['s'] ?? '') === 'play') {
+            // Startzeit des Titels (ts - pos) um mehr als 2 s verschoben -> gesprungen
+            return abs(((int) ($neu['ts'] ?? 0) - $posNeu) - ((int) ($alt['ts'] ?? 0) - $posAlt)) > 2;
+        }
+        return $posAlt !== $posNeu;
+    }
+
+    /** <topic>/spotify/<id> (retained, nur bei Aenderung). */
+    private function spotifyPaketSenden(int $id, array $p, bool $erzwingen): void
+    {
+        $alt = json_decode($this->GetBuffer('SpotifyPaket_' . $id), true);
+        if (!$erzwingen && is_array($alt) && !$this->spotifyGeaendert($alt, $p)) {
+            return;
+        }
+        $json = (string) json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        $this->SetBuffer('SpotifyPaket_' . $id, $json);
+        $this->veroeffentlichen('spotify/' . $id, $json, true);
+    }
+
+    /** spotify_fav: <topic>/wert/<id> mit an = true, wenn diese URI gerade spielt (7). */
+    private function spotifyFavWertSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $sp = $this->spotifyOptionen($this->optionen($k));
+        $info = $this->spotifyInfo($sp['instanz']);
+        $an = $sp['uri'] !== '' && $info['spielt'] && ($info['kontext'] === $sp['uri'] || $info['item'] === $sp['uri']);
+        $json = (string) json_encode(['t' => '', 'v' => $an ? 1 : 0, 'an' => $an]);
+        if (!$erzwingen && $this->GetBuffer('SpotifyFavWert_' . $id) === $json) {
+            return;
+        }
+        $this->SetBuffer('SpotifyFavWert_' . $id, $json);
+        $this->veroeffentlichen('wert/' . $id, $json);
+    }
+
+    /** Eine Kachel senden (nach config): Zustand aus dem Zwischenspeicher bzw. neu abgefragt. */
+    private function spotifyKachelSenden(int $id, array $k, bool $erzwingen): void
+    {
+        if (!$this->HasActiveParent()) {
+            return;
+        }
+        $inst = $this->spotifyOptionen($this->optionen($k))['instanz'];
+        $p = $this->spotifyPaketHolen($inst, false);   // aktualisiert auch SpotifyInfo_<inst>
+        if ((string) ($k['Typ'] ?? '') === 'spotify') {
+            $this->spotifyPaketSenden($id, $this->spotifyPaketFuer($k, $p), $erzwingen);
+        } else {
+            $this->spotifyFavWertSenden($id, $k, $erzwingen);
+        }
+    }
+
+    /** Paket an alle Kacheln einer Instanz (spotify: Paket, spotify_fav: Zustand). */
+    private function spotifyVerteilen(int $inst, array $p, bool $erzwingen, array $kacheln): void
+    {
+        foreach ($kacheln as $id => $k) {
+            $typ = (string) ($k['Typ'] ?? '');
+            if (($typ !== 'spotify' && $typ !== 'spotify_fav')
+                || $this->spotifyOptionen($this->optionen($k))['instanz'] !== $inst) {
+                continue;
+            }
+            if ($typ === 'spotify') {
+                $this->spotifyPaketSenden((int) $id, $this->spotifyPaketFuer($k, $p), $erzwingen);
+            } else {
+                $this->spotifyFavWertSenden((int) $id, $k, $erzwingen);
+            }
+        }
+    }
+
+    // ---- Spotify: Zeitplan (Timer "SpotifyTakt") ----------------------
+
+    /** Faelligkeiten: Instanz => Unixzeit (float) der naechsten Abfrage. */
+    private function spotifyFaellig(): array
+    {
+        $f = json_decode($this->GetBuffer('SpotifyFaellig'), true);
+        $aus = [];
+        foreach (is_array($f) ? $f : [] as $inst => $t) {
+            if (is_numeric($t)) {
+                $aus[(int) $inst] = (float) $t;
+            }
+        }
+        return $aus;
+    }
+
+    private function spotifyFaelligSchreiben(array $f): void
+    {
+        $o = [];
+        foreach ($f as $inst => $t) {
+            $o[(string) $inst] = $t;
+        }
+        $this->SetBuffer('SpotifyFaellig', (string) json_encode((object) $o));
+    }
+
+    /** Naechste Abfrage in $sekunden; $nurFrueher: eine frueher geplante bleibt (Entprellen). */
+    private function spotifyPlanen(int $inst, float $sekunden, bool $nurFrueher): void
+    {
+        $f = $this->spotifyFaellig();
+        $t = microtime(true) + $sekunden;
+        if ($nurFrueher && isset($f[$inst]) && $f[$inst] <= $t) {
+            return;
+        }
+        $f[$inst] = $t;
+        $this->spotifyFaelligSchreiben($f);
+    }
+
+    /** Timer auf die naechste Faelligkeit stellen (aus, wenn keine Instanz genutzt wird). */
+    private function spotifyTimerSetzen(): void
+    {
+        $f = $this->spotifyFaellig();
+        if (count($f) === 0) {
+            $this->SetTimerInterval('SpotifyTakt', 0);
+            return;
+        }
+        $ms = (int) ceil((min($f) - microtime(true)) * 1000);
+        $this->SetTimerInterval('SpotifyTakt', max(200, $ms));
+    }
+
+    /** Timer: faellige Instanzen abfragen, Pakete verteilen, naechste Abfrage planen (3). */
+    private function spotifyTakt(): void
+    {
+        $kacheln = $this->kacheln();
+        $nutzung = $this->spotifyNutzung($kacheln);
+        $faellig = $this->spotifyFaellig();
+        $frisch = json_decode($this->GetBuffer('SpotifyFrisch'), true);
+        $frisch = is_array($frisch) ? $frisch : [];
+        $aktiv = $this->HasActiveParent();
+        $jetzt = microtime(true);
+        $neu = [];
+        foreach ($nutzung as $inst => $intervall) {
+            $t = $faellig[$inst] ?? $jetzt;
+            if ($t > $jetzt + 0.1) {
+                $neu[$inst] = $t;
+                continue;
+            }
+            if (!$aktiv || $this->spotifyInstanzFehler($inst) !== '') {
+                $neu[$inst] = $jetzt + self::SPOTIFY_RUHE;
+                continue;
+            }
+            $istFrisch = !empty($frisch[$inst]);
+            unset($frisch[$inst]);
+            $p = $this->spotifyPaketHolen($inst, $istFrisch);
+            $this->spotifyVerteilen($inst, $p, false, $kacheln);
+            $neu[$inst] = microtime(true) + (($p['s'] === 'play' && $intervall > 0) ? $intervall : self::SPOTIFY_RUHE);
+        }
+        $o = [];
+        foreach ($frisch as $inst => $w) {
+            $o[(string) $inst] = $w;
+        }
+        $this->SetBuffer('SpotifyFrisch', (string) json_encode((object) $o));
+        $this->spotifyFaelligSchreiben($neu);
+        $this->spotifyTimerSetzen();
+    }
+
+    // ---- Spotify: Befehle und Listen (5) ------------------------------
+
+    /** aktion/<id> einer spotify- bzw. spotify_fav-Kachel. */
+    private function spotifyAktion(int $id, array $k, string $payload): void
+    {
+        $typ = (string) ($k['Typ'] ?? '');
+        $sp = $this->spotifyOptionen($this->optionen($k));
+        $inst = $sp['instanz'];
+        $payload = trim($payload);
+        $teile = explode(':', $payload, 2);
+        $befehl = strtolower($teile[0]);
+        $arg = trim($teile[1] ?? '');
+        $zahl = ($arg !== '' && strlen($arg) <= 7 && ctype_digit($arg)) ? (int) $arg : -1;
+        $this->SendDebug('Spotify', 'Kachel ' . $id . ': ' . $payload, 0);
+
+        if ($typ === 'spotify' && $befehl === 'liste') {
+            $this->spotifyListeSenden($id, $sp);
+            return;
+        }
+
+        $fehler = $this->spotifyInstanzFehler($inst);
+        $alt = json_decode($this->GetBuffer('SpotifyLetzt_' . $inst), true);
+        $p = is_array($alt) ? $alt : $this->spotifyLeer();
+        $jetzt = time();
+        $posJetzt = (int) ($p['pos'] ?? 0) + (($p['s'] ?? '') === 'play' ? max(0, $jetzt - (int) ($p['ts'] ?? $jetzt)) : 0);
+        if ((int) ($p['len'] ?? 0) > 0) {
+            $posJetzt = min($posJetzt, (int) $p['len']);
+        }
+
+        if ($fehler === '' && $typ === 'spotify_fav') {
+            if ($sp['uri'] === '') {
+                $fehler = 'Kein Favorit eingestellt';
+            } else {
+                // laeuft dieselbe URI schon -> Pause, sonst abspielen
+                $info = $this->spotifyInfo($inst);
+                $laeuft = $info['spielt'] && ($info['kontext'] === $sp['uri'] || $info['item'] === $sp['uri']);
+                $fehler = $laeuft ? $this->spotifyAufruf('SPO_Pause', [$inst])
+                    : $this->spotifyAufruf('SPO_PlayURI', [$inst, $sp['uri']]);
+            }
+        } elseif ($fehler === '') {
+            switch ($befehl) {
+                case 'play':
+                    $fehler = $this->spotifyAufruf('SPO_Play', [$inst]);
+                    $p = array_merge($p, ['s' => 'play', 'pos' => $posJetzt, 'ts' => $jetzt]);
+                    break;
+                case 'pause':
+                    $fehler = $this->spotifyAufruf('SPO_Pause', [$inst]);
+                    $p = array_merge($p, ['s' => 'pause', 'pos' => $posJetzt, 'ts' => $jetzt]);
+                    break;
+                case 'next':
+                    $fehler = $this->spotifyAufruf('SPO_NextTrack', [$inst]);
+                    $p = array_merge($p, ['pos' => 0, 'ts' => $jetzt]);
+                    break;
+                case 'prev':
+                    $fehler = $this->spotifyAufruf('SPO_PreviousTrack', [$inst]);
+                    $p = array_merge($p, ['pos' => 0, 'ts' => $jetzt]);
+                    break;
+                case 'vol':
+                    $vid = $this->spotifyVariable($inst, 'Volume');
+                    if ($zahl < 0 || $zahl > 100) {
+                        $fehler = 'Ungültige Lautstärke';
+                    } elseif ($vid === 0) {
+                        $fehler = 'Spotify: Variable „Volume“ fehlt';
+                    } else {
+                        $fehler = $this->spotifyAufruf('RequestAction', [$vid, $zahl]);
+                        $p['vol'] = $zahl;
+                    }
+                    break;
+                case 'sh':
+                    if ($zahl !== 0 && $zahl !== 1) {
+                        $fehler = 'Ungültiger Wert für Zufall';
+                    } else {
+                        $fehler = $this->spotifyAufruf('SPO_SetShuffle', [$inst, $zahl === 1]);
+                        $p['sh'] = $zahl;
+                    }
+                    break;
+                case 'rp':
+                    if ($zahl < 0 || $zahl > 2) {
+                        $fehler = 'Ungültiger Wert für Wiederholen';
+                    } else {
+                        $fehler = $this->spotifyAufruf('SPO_SetRepeat', [$inst, $zahl]);
+                        $p['rp'] = $zahl;
+                    }
+                    break;
+                case 'like':
+                    $uri = $this->spotifyInfo($inst)['item'];
+                    if ($zahl !== 0 && $zahl !== 1) {
+                        $fehler = 'Ungültiger Wert für „Gefällt mir“';
+                    } elseif ($uri === '') {
+                        $fehler = 'Kein Titel';
+                    } else {
+                        $this->spotifyApi($inst, $zahl === 1 ? 'PUT' : 'DELETE', '/me/library?uris=' . rawurlencode($uri), '', $fehler);
+                        if ($fehler === '') {
+                            $p['like'] = $zahl;
+                            $this->SetBuffer('SpotifyLike_' . $inst, (string) json_encode(['uri' => $uri, 'like' => $zahl], JSON_UNESCAPED_SLASHES));
+                        }
+                    }
+                    break;
+                case 'seek':
+                    if ($zahl < 0) {
+                        $fehler = 'Ungültige Position';
+                    } else {
+                        $this->spotifyApi($inst, 'PUT', '/me/player/seek?position_ms=' . ($zahl * 1000), '', $fehler);
+                        $p = array_merge($p, ['pos' => $zahl, 'ts' => $jetzt]);
+                    }
+                    break;
+                case 'dev':
+                    $ids = json_decode($this->GetBuffer('SpotifyGeraete_' . $id), true);
+                    $gid = is_array($ids) && $zahl >= 0 && is_string($ids[$zahl] ?? null) ? $ids[$zahl] : '';
+                    if ($gid === '') {
+                        $fehler = 'Gerät nicht gefunden – Liste neu öffnen';
+                    } else {
+                        $body = (string) json_encode(['device_ids' => [$gid], 'play' => true], JSON_UNESCAPED_SLASHES);
+                        $this->spotifyApi($inst, 'PUT', '/me/player', $body, $fehler);
+                    }
+                    break;
+                case 'fav':
+                    $liste = $this->spotifyFavoriten($sp);
+                    if ($zahl < 0 || !isset($liste[$zahl])) {
+                        $fehler = 'Favorit nicht gefunden';
+                    } else {
+                        $fehler = $this->spotifyAufruf('SPO_PlayURI', [$inst, $liste[$zahl]['uri']]);
+                        $p = array_merge($p, ['s' => 'play', 'pos' => 0, 'ts' => $jetzt]);
+                    }
+                    break;
+                default:
+                    $this->SendDebug('Spotify', 'unbekannter Befehl: ' . $payload, 0);
+                    return;
+            }
+        }
+
+        if ($fehler !== '') {
+            $this->SendDebug('Spotify', 'Kachel ' . $id . ': ' . $fehler, 0);
+        }
+        if ($typ === 'spotify') {
+            // optimistisch an alle Kacheln dieser Instanz (das bestaetigte Paket folgt nach 700 ms)
+            $p['err'] = $fehler;
+            foreach ($this->kacheln() as $kid => $kk) {
+                if ((string) ($kk['Typ'] ?? '') === 'spotify' && $this->spotifyOptionen($this->optionen($kk))['instanz'] === $inst) {
+                    $this->spotifyPaketSenden((int) $kid, $this->spotifyPaketFuer($kk, $p), true);
+                }
+            }
+        }
+        if ($this->spotifyInstanzOk($inst)) {
+            $frisch = json_decode($this->GetBuffer('SpotifyFrisch'), true);
+            $o = [];
+            foreach (is_array($frisch) ? $frisch : [] as $i => $w) {
+                $o[(string) $i] = $w;
+            }
+            $o[(string) $inst] = 1;
+            $this->SetBuffer('SpotifyFrisch', (string) json_encode((object) $o));
+            $this->spotifyPlanen($inst, 0.7, false);
+            $this->spotifyTimerSetzen();
+        }
+    }
+
+    /** Favoriten der Vollbild-Liste: optionen.spotify.favoriten, leer = Profil der Variable "Favorite". */
+    private function spotifyFavoriten(array $sp): array
+    {
+        $liste = [];
+        foreach ($sp['favoriten'] as $f) {
+            $liste[] = ['uri' => $f['uri'], 'name' => $f['name'] !== '' ? $f['name'] : $f['uri']];
+        }
+        return count($liste) > 0 ? $liste : $this->spotifyProfilFavoriten($sp['instanz']);
+    }
+
+    /** Assoziationen des Profils der Variable "Favorite" einer Spotify-Instanz: [['uri','name'], ...] (max. 12). */
+    private function spotifyProfilFavoriten(int $inst): array
+    {
+        $aus = [];
+        $vid = $this->spotifyVariable($inst, 'Favorite');
+        if ($vid === 0) {
+            return [];
+        }
+        try {
+            $v = IPS_GetVariable($vid);
+            $profil = (string) ($v['VariableCustomProfile'] ?? '');
+            if ($profil === '') {
+                $profil = (string) ($v['VariableProfile'] ?? '');
+            }
+            if ($profil === '' || !IPS_VariableProfileExists($profil)) {
+                return [];
+            }
+            $assoz = IPS_GetVariableProfile($profil)['Associations'] ?? [];
+            foreach (is_array($assoz) ? $assoz : [] as $a) {
+                $uri = is_array($a) && is_scalar($a['Value'] ?? null) ? trim((string) $a['Value']) : '';
+                if ($uri === '') {
+                    continue;
+                }
+                $name = $this->spotifyText($a['Name'] ?? '', self::MAX_TEXT);
+                $aus[] = ['uri' => $uri, 'name' => $name !== '' ? $name : $this->spotifyText($uri, self::MAX_TEXT)];
+                if (count($aus) >= self::SPOTIFY_MAX_FAV) {
+                    break;
+                }
+            }
+        } catch (Throwable $e) {
+            $this->SendDebug('Spotify', 'Favoriten #' . $inst . ': ' . $e->getMessage(), 0);
+        }
+        return $aus;
+    }
+
+    /** <topic>/spotify/<id>/liste (4, nicht retained): Geraete und Favoriten; Geraete-IDs bleiben im Buffer. */
+    private function spotifyListeSenden(int $id, array $sp): void
+    {
+        $inst = $sp['instanz'];
+        $fehler = '';
+        $geraete = [];
+        $ids = [];
+        $roh = $this->spotifyApi($inst, 'GET', '/me/player/devices', '', $fehler);
+        $d = $roh !== null ? json_decode($roh, true) : null;
+        foreach (is_array($d) && is_array($d['devices'] ?? null) ? $d['devices'] : [] as $g) {
+            // eingeschraenkte Geraete haben keine id (nicht steuerbar)
+            if (!is_array($g) || !is_string($g['id'] ?? null) || $g['id'] === '' || !empty($g['is_restricted'])) {
+                continue;
+            }
+            if (count($ids) >= 20) {
+                break;
+            }
+            $ids[] = $g['id'];
+            $geraete[] = ['id' => $g['id'], 'n' => $this->spotifyText($g['name'] ?? ''), 'an' => !empty($g['is_active']) ? 1 : 0];
+        }
+        if ($fehler !== '') {
+            $this->SendDebug('Spotify', 'Geräteliste: ' . $fehler, 0);
+        }
+        $this->SetBuffer('SpotifyGeraete_' . $id, (string) json_encode($ids, JSON_UNESCAPED_SLASHES));
+        $fav = [];
+        foreach ($this->spotifyFavoriten($sp) as $f) {
+            $fav[] = ['n' => $this->spotifyText($f['name'])];
+        }
+        $this->veroeffentlichen('spotify/' . $id . '/liste',
+            (string) json_encode(['dev' => $geraete, 'fav' => $fav], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), false);
+    }
+
+    // ---- Spotify: Cover ueber den WebHook (6) -------------------------
+
+    /** ?cover=<KachelIndex>&b=<B>&h=<H>: aktuelles Cover als Baseline-JPEG; kein Cover -> 404, Fehler -> 502. */
+    private function coverAusliefern(): void
+    {
+        $id = is_string($_GET['cover'] ?? null) ? $_GET['cover'] : '';
+        $liste = $this->kacheln();
+        if ($id === '' || strlen($id) > 5 || !ctype_digit($id) || !isset($liste[(int) $id])
+            || (string) ($liste[(int) $id]['Typ'] ?? '') !== 'spotify') {
+            $this->hookFehler(404, 'Not Found', 'Spotify-Kachel nicht gefunden.');
+            return;
+        }
+        $id = (int) $id;
+        $sp = $this->spotifyOptionen($this->optionen($liste[$id]));
+        if (!$sp['cover']) {
+            $this->hookFehler(404, 'Not Found', 'Cover ist ausgeschaltet.');
+            return;
+        }
+        $b = $this->kameraMass($_GET['b'] ?? null);
+        $h = $this->kameraMass($_GET['h'] ?? null);
+        $url = $this->spotifyBildWahl($this->spotifyInfo($sp['instanz'])['bilder'], max($b, $h));
+        if ($url === '') {
+            $this->hookFehler(404, 'Not Found', 'Kein Cover.');
+            return;
+        }
+        $fehler = '';
+        $roh = $this->spotifyCoverRoh($url, $fehler);
+        $jpeg = $roh === null ? null : $this->kameraSkalieren($roh, $b, $h, $fehler);
+        if ($jpeg === null) {
+            $this->SendDebug('Spotify', 'Cover Kachel ' . $id . ': ' . $fehler, 0);
+            $this->hookFehler(502, 'Bad Gateway', $fehler);
+            return;
+        }
+        header('Content-Type: image/jpeg');
+        header('Cache-Control: no-store');
+        echo $jpeg;
+    }
+
+    /** Coverbild laden (Timeout 5 s, nur https von Spotify-CDNs); nur das aktuelle Cover bleibt im Buffer. */
+    private function spotifyCoverRoh(string $url, string &$fehler): ?string
+    {
+        $fehler = '';
+        $c = json_decode($this->GetBuffer('SpotifyCover'), true);
+        if (is_array($c) && ($c['url'] ?? '') === $url) {
+            $roh = base64_decode((string) ($c['bild'] ?? ''), true);
+            if (is_string($roh) && $roh !== '') {
+                return $roh;
+            }
+        }
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        if (preg_match('#^https://#i', $url) !== 1 || preg_match('/(^|\.)(scdn\.co|spotifycdn\.com)$/i', $host) !== 1) {
+            $fehler = 'Unerwartete Cover-Adresse.';
+            return null;
+        }
+        if (!function_exists('curl_init')) {
+            $fehler = 'Die PHP-Erweiterung curl fehlt.';
+            return null;
+        }
+        $ch = curl_init($url);
+        if ($ch === false) {
+            $fehler = 'Abruf konnte nicht gestartet werden.';
+            return null;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER  => true,
+            CURLOPT_FOLLOWLOCATION  => true,
+            CURLOPT_MAXREDIRS       => 2,
+            CURLOPT_CONNECTTIMEOUT  => 5,
+            CURLOPT_TIMEOUT         => 5,
+            CURLOPT_MAXFILESIZE     => 2 * 1024 * 1024,
+            CURLOPT_PROTOCOLS       => CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_HTTPHEADER      => ['Accept: image/jpeg, image/*'],
+        ]);
+        $roh = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlFehler = curl_error($ch);
+        curl_close($ch);
+        if (!is_string($roh) || $roh === '') {
+            $fehler = 'Cover nicht erreichbar' . ($curlFehler !== '' ? ': ' . $curlFehler : '.');
+            return null;
+        }
+        if ($code !== 200) {
+            $fehler = 'Cover: HTTP ' . $code . '.';
+            return null;
+        }
+        if (strlen($roh) > 2 * 1024 * 1024) {
+            $fehler = 'Das Cover ist zu groß.';
+            return null;
+        }
+        $this->SetBuffer('SpotifyCover', (string) json_encode(['url' => $url, 'bild' => base64_encode($roh)], JSON_UNESCAPED_SLASHES));
+        return $roh;
+    }
+
     // ---- Kalender (2.5, 4.5, 6) -------------------------------------
 
     /** Variable "LetzteAktualisierung" einer Kalender-Instanz (0 = keine). */
@@ -2364,7 +3372,7 @@ class ESP32P4Display extends IPSModule
 
     /**
      * Wird vom WebHook-Control aufgerufen.
-     * Routing nur ueber Query-Parameter: ?kamera=..., ?datei=..., ?api=..., sonst index.html.
+     * Routing nur ueber Query-Parameter: ?kamera=..., ?cover=..., ?datei=..., ?api=..., sonst index.html.
      */
     protected function ProcessHookData()
     {
@@ -2376,10 +3384,12 @@ class ESP32P4Display extends IPSModule
             return;
         }
 
-        // 2. Kamerabild mit gueltigem Token braucht keine Anmeldung (docs/schnittstelle-kacheln-3.md 5.2)
+        // 2. Kamerabild/Spotify-Cover mit gueltigem Token braucht keine Anmeldung
+        //    (docs/schnittstelle-kacheln-3.md 5.2, schnittstelle-kacheln-4.md 6)
         $kamera = isset($_GET['kamera']);
+        $cover = !$kamera && isset($_GET['cover']);
         $tokenOk = false;
-        if ($kamera) {
+        if ($kamera || $cover) {
             $token = $_GET['k'] ?? '';
             $tokenOk = is_string($token) && $token !== '' && hash_equals($this->kameraToken(), $token);
         }
@@ -2400,6 +3410,10 @@ class ESP32P4Display extends IPSModule
         // 4. Routing
         if ($kamera) {
             $this->kameraAusliefern();
+            return;
+        }
+        if ($cover) {
+            $this->coverAusliefern();
             return;
         }
         if (isset($_GET['api'])) {
@@ -3176,6 +4190,17 @@ class ESP32P4Display extends IPSModule
             }
             $aus['kamera'] = $kam;
         }
+
+        // spotify / spotify_fav (schnittstelle-kacheln-4.md 2)
+        // (bei anderen Typen werden Reste aus einem Typwechsel verworfen)
+        if ($typ === 'spotify' || $typ === 'spotify_fav') {
+            $sp = [];
+            $fehler = $this->spotifyPruefen($o['spotify'] ?? [], $typ, $nr, $sp, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            $aus['spotify'] = $sp;
+        }
         return '';
     }
 
@@ -3298,6 +4323,91 @@ class ESP32P4Display extends IPSModule
             'intervall'          => $intervall,
             'vollbild_intervall' => $voll,
         ];
+        return '';
+    }
+
+    /** Prueft optionen.spotify (docs/schnittstelle-kacheln-4.md 2); fehlende Instanz/URI nur als Warnung. */
+    private function spotifyPruefen($s, string $typ, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($s === null) {
+            $s = [];
+        }
+        if (!is_array($s) || ($s !== [] && $this->istListe($s))) {
+            return $nr . ': Die Spotify-Angaben müssen ein Objekt sein.';
+        }
+        $inst = $this->ganzzahl($s['instanz'] ?? 0);
+        if ($inst === null || $inst < 0) {
+            return $nr . ': Die Spotify-Instanz muss eine Objekt-ID sein.';
+        }
+        if ($inst === 0) {
+            $warnungen[] = $nr . ': Keine Spotify-Instanz gewählt.';
+        } elseif (!$this->spotifyInstanzOk($inst)) {
+            $warnungen[] = $nr . ': #' . $inst . ' ist keine Instanz des Symcon-Moduls Spotify.';
+        } elseif (!function_exists('SPO_MakeAPIRequest')) {
+            $warnungen[] = $nr . ': Das Symcon-Modul Spotify ist nicht installiert (SPO_MakeAPIRequest fehlt).';
+        }
+        $aus['instanz'] = $inst;
+        $uriOk = function ($u): bool {
+            return is_string($u) && strlen($u) <= 256 && preg_match('/[\x00-\x20\x7F]/', $u) !== 1;
+        };
+        $nameOk = function ($n): bool {
+            return is_string($n) && mb_check_encoding($n, 'UTF-8') && mb_strlen($n, 'UTF-8') <= self::MAX_TEXT;
+        };
+
+        if ($typ === 'spotify_fav') {
+            $uri = $s['uri'] ?? '';
+            $name = $s['name'] ?? '';
+            if (!$uriOk($uri)) {
+                return $nr . ': Die Spotify-URI ist ungültig (höchstens 256 Zeichen, ohne Leerzeichen).';
+            }
+            if (!$nameOk($name)) {
+                return $nr . ': Der Name des Favoriten ist ungültig (höchstens ' . self::MAX_TEXT . ' Zeichen).';
+            }
+            if ($uri === '') {
+                $warnungen[] = $nr . ': Kein Spotify-Favorit (URI) gewählt.';
+            }
+            $aus['uri'] = $uri;
+            $aus['name'] = $name;
+            return '';
+        }
+
+        $intervall = $this->ganzzahl($s['intervall'] ?? 5);
+        if ($intervall === null || $intervall < 3 || $intervall > 60) {
+            return $nr . ': Spotify-Abfrage-Intervall: 3 bis 60 Sekunden erlaubt.';
+        }
+        $cover = $s['cover'] ?? true;
+        if (!is_bool($cover) && !is_int($cover)) {
+            return $nr . ': „cover“ muss wahr oder falsch sein.';
+        }
+        $liste = $s['favoriten'] ?? [];
+        if (!is_array($liste) || !$this->istListe($liste)) {
+            return $nr . ': Die Spotify-Favoriten müssen eine Liste sein.';
+        }
+        if (count($liste) > self::SPOTIFY_MAX_FAV) {
+            return $nr . ': Höchstens ' . self::SPOTIFY_MAX_FAV . ' Spotify-Favoriten erlaubt.';
+        }
+        $fav = [];
+        foreach ($liste as $j => $f) {
+            $fn = $nr . ', Favorit ' . ($j + 1);
+            if (!is_array($f)) {
+                return $fn . ': ungültige Angaben.';
+            }
+            $uri = $f['uri'] ?? '';
+            $name = $f['name'] ?? '';
+            if (!$uriOk($uri)) {
+                return $fn . ': Die URI ist ungültig (höchstens 256 Zeichen, ohne Leerzeichen).';
+            }
+            if (!$nameOk($name)) {
+                return $fn . ': Der Name ist ungültig (höchstens ' . self::MAX_TEXT . ' Zeichen).';
+            }
+            if ($uri !== '') {   // leere Zeilen weglassen
+                $fav[] = ['uri' => $uri, 'name' => $name];
+            }
+        }
+        $aus['intervall'] = $intervall;
+        $aus['cover'] = (bool) $cover;
+        $aus['favoriten'] = $fav;
         return '';
     }
 
@@ -3568,7 +4678,14 @@ class ESP32P4Display extends IPSModule
             }
         }
 
-        return ['raeume' => $raeume, 'kategorien' => $kategorien, 'kalender' => $kalender, 'objekte' => $objekte];
+        // Instanzen des Symcon-Moduls "Spotify" mit den Favoriten aus dem Profil (kacheln-4 2, 9)
+        $spotify = [];
+        foreach ($this->spotifyInstanzen() as $sid) {
+            $spotify[] = ['id' => $sid, 'name' => IPS_GetName($sid), 'favoriten' => $this->spotifyProfilFavoriten($sid)];
+        }
+
+        return ['raeume' => $raeume, 'kategorien' => $kategorien, 'kalender' => $kalender, 'spotify' => $spotify,
+            'objekte' => $objekte];
     }
 
     // ---- api=verlauf / api=vorschau ------------------------------------
@@ -3601,8 +4718,8 @@ class ESP32P4Display extends IPSModule
             return ['ok' => false, 'fehler' => 'Die gesendeten Daten sind kein gültiges JSON.'];
         }
         $typ = is_string($k['typ'] ?? null) ? $k['typ'] : '';
-        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender'], true)) {
-            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie und kalender.'];
+        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender', 'spotify'], true)) {
+            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie, kalender und spotify.'];
         }
         $optionen = [];
         $warnungen = [];
@@ -3623,6 +4740,13 @@ class ESP32P4Display extends IPSModule
                 $paket = $this->energiePaket($kachel, $modus);
             } elseif ($typ === 'balken' || $typ === 'linie') {
                 $paket = $this->diagrammPaket($typ, $this->diagrammOptionen($kachel));
+            } elseif ($typ === 'spotify') {
+                // Paket aus /me/player (kacheln-4 9); ohne Instanz -> Fehler, Editor zeigt Beispieldaten
+                $inst = $this->spotifyOptionen($optionen)['instanz'];
+                if (!$this->spotifyInstanzOk($inst)) {
+                    return ['ok' => false, 'fehler' => 'Keine Spotify-Instanz gewählt.'];
+                }
+                $paket = $this->spotifyPaketHolen($inst, false);
             } else {
                 $paket = $this->kalenderPaket($optionen);
             }

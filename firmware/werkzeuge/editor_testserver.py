@@ -9,8 +9,9 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses (mit kategorien, kat, kalender)
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
         ?api=verlauf&id=…&stunden=1|6|24|168   erzeugte Trendkurve (48 Punkte 0–1000)
-        ?api=vorschau     POST, eine Kachel (energie/balken/linie/kalender) -> Beispielpaket wie fuers Display
+        ?api=vorschau     POST, eine Kachel (energie/balken/linie/kalender/spotify) -> Beispielpaket wie fuers Display
         ?kamera=<index>&b=..&h=..   Kamerabild der Kachel <index> (0-basiert) als festes Test-JPEG
+        ?cover=<index>&b=..&h=..    Spotify-Cover der Kachel <index> (0-basiert) als festes Test-JPEG
 
 Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
                 [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]
@@ -52,12 +53,22 @@ CONTENT_TYPES = {
     ".svg": "image/svg+xml",
     ".png": "image/png",
 }
-TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "linie", "kalender", "kamera"}
-OHNE_VARIABLE = {"frei", "energie", "balken", "linie", "kalender", "kamera", "taster"}   # Variable nicht noetig
+TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "linie", "kalender", "kamera",
+         "spotify", "spotify_fav"}
+OHNE_VARIABLE = {"frei", "energie", "balken", "linie", "kalender", "kamera", "taster",
+                 "spotify", "spotify_fav"}   # Variable nicht noetig
 ZUSTAND_OPS = {"=", "!=", "<", "<=", ">", ">=", "*"}
 TREND_STUNDEN = {0, 1, 6, 24, 168}
 # Instanzen des Moduls „Kalender“ (schnittstelle-kacheln-2.md 3.1)
 KALENDER = [{"id": 23456, "name": "Familie"}, {"id": 23461, "name": "Müllabfuhr"}]
+# Instanzen des Symcon-Moduls „Spotify“ mit Favoriten aus dem Profil (schnittstelle-kacheln-4.md 2, 10)
+SPOTIFY = [{"id": 34567, "name": "Spotify", "favoriten": [
+    {"uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "name": "Today's Top Hits"},
+    {"uri": "spotify:playlist:37i9dQZF1DX4sWSpwq3LiO", "name": "Peaceful Piano"},
+    {"uri": "spotify:album:1GbtB4zTqAsyfZEsm1RZfx", "name": "A Night at the Opera"},
+    {"uri": "spotify:show:4rOoJ6Egrf8K2IrywzwOMk", "name": "Podcast"},
+]}]
+SPOTIFY_MAX_FAV = 12
 # Variablen in diesen Räumen gelten als nicht archiviert (verlauf -> Fehler)
 NICHT_ARCHIVIERT = {"Hobbyraum", "Vorratsraum"}
 # Diagramme (schnittstelle-kacheln-3.md 3): Zeitraum -> (Anzahl, Intervall s) fuer balken / linie
@@ -549,6 +560,24 @@ def diagramm_seite(seite, pos):
     ]
 
 
+def musik_seite(seite, pos):
+    """Kacheln der Beispielseite „Musik“: spotify (2 x 2 bzw. 2 x 1) und Spotify-Favoriten; pos: Name -> (x, y)."""
+    inst = SPOTIFY[0]["id"]
+    favs = SPOTIFY[0]["favoriten"]
+    kacheln = [
+        freie_kachel(seite, *pos["spotify"], "spotify", "", b=2, h=2, symbol="music", optionen={"spotify": {
+            "instanz": inst, "intervall": 5, "cover": True, "favoriten": []}}),
+        freie_kachel(seite, *pos["fav1"], "spotify_fav", favs[0]["name"], symbol="music", optionen={"spotify": {
+            "instanz": inst, "uri": favs[0]["uri"], "name": favs[0]["name"]}}),
+        freie_kachel(seite, *pos["fav2"], "spotify_fav", favs[1]["name"], symbol="music", optionen={"spotify": {
+            "instanz": inst, "uri": favs[1]["uri"], "name": favs[1]["name"]}}),
+    ]
+    if "klein" in pos:
+        kacheln.append(freie_kachel(seite, *pos["klein"], "spotify", "", b=2, h=1, symbol="music", optionen={"spotify": {
+            "instanz": inst, "intervall": 10, "cover": True, "favoriten": favs[:2]}}))
+    return kacheln
+
+
 LAYOUT = {
     "seiten": [
         {"name": "Start", "spalten": 2, "zeilen": 3},
@@ -556,6 +585,7 @@ LAYOUT = {
         {"name": "Energie", "spalten": 2, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 2, "zeilen": 5},
         {"name": "Diagramme", "spalten": 2, "zeilen": 4},
+        {"name": "Musik", "spalten": 2, "zeilen": 4},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -573,6 +603,7 @@ LAYOUT = {
         kachel(2, 1, 1, "Energie", "Batterie Ladestand", "anzeige", text="Speicher"),
         *energie_seite(3, {"energie": (0, 0), "balken": (0, 2), "kalender": (0, 3), "frei": (0, 4), "frei2": (1, 4)}),
         *diagramm_seite(4, {"balken": (0, 0), "linie": (0, 1), "kamera": (0, 2)}),
+        *musik_seite(5, {"spotify": (0, 0), "fav1": (0, 2), "fav2": (1, 2), "klein": (0, 3)}),
     ],
 }
 
@@ -584,6 +615,7 @@ LAYOUT_LCD4B = {
         {"name": "Energie", "spalten": 4, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 4},
         {"name": "Diagramme", "spalten": 4, "zeilen": 4},
+        {"name": "Musik", "spalten": 3, "zeilen": 3},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -605,6 +637,7 @@ LAYOUT_LCD4B = {
         kachel(2, 2, 2, "Energie", "Verbrauch heute", "anzeige", b=2, text="Verbrauch heute"),
         *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
         *diagramm_seite(4, {"balken": (0, 0), "linie": (2, 0), "kamera": (0, 1)}),
+        *musik_seite(5, {"spotify": (0, 0), "fav1": (2, 0), "fav2": (2, 1), "klein": (0, 2)}),
     ],
 }
 
@@ -616,6 +649,7 @@ LAYOUT_QUER = {
         {"name": "Energie", "spalten": 4, "zeilen": 2},
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 3},
         {"name": "Diagramme", "spalten": 4, "zeilen": 3},
+        {"name": "Musik", "spalten": 4, "zeilen": 3},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -646,6 +680,7 @@ LAYOUT_QUER = {
         kachel(2, 3, 1, "Energie", "Strompreis", "anzeige", text="Preis"),
         *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
         *diagramm_seite(4, {"balken": (0, 0), "linie": (2, 0), "kamera": (0, 1)}),
+        *musik_seite(5, {"spotify": (0, 0), "fav1": (2, 0), "fav2": (3, 0), "klein": (2, 1)}),
     ],
 }
 
@@ -762,6 +797,42 @@ def optionen_pruefen(i, opt, typ, warnungen):
             return None, f"Kachel {i}: Kamera-Intervall 2–300 s, Vollbild 1–30 s"
         if typ == "kamera" and not c.get("url"):
             warnungen.append(f"Kachel {i}: Kamera ohne Adresse")
+    if typ in ("spotify", "spotify_fav"):
+        sp = opt.get("spotify") or {}
+        if not isinstance(sp, dict) or not ist_int(sp.get("instanz", 0)) or sp.get("instanz", 0) < 0:
+            return None, f"Kachel {i}: „spotify“ ungültig"
+        inst = sp.get("instanz", 0)
+        if inst == 0:
+            warnungen.append(f"Kachel {i}: Keine Spotify-Instanz gewählt.")
+        elif not any(x["id"] == inst for x in SPOTIFY):
+            warnungen.append(f"Kachel {i}: #{inst} ist keine Instanz des Symcon-Moduls Spotify.")
+        if typ == "spotify_fav":
+            uri, name = sp.get("uri", ""), sp.get("name", "")
+            if not isinstance(uri, str) or len(uri) > 256 or any(ch <= " " for ch in uri):
+                return None, f"Kachel {i}: Die Spotify-URI ist ungültig"
+            if not isinstance(name, str) or len(name) > 47:
+                return None, f"Kachel {i}: Der Name des Favoriten ist ungültig"
+            if not uri:
+                warnungen.append(f"Kachel {i}: Kein Spotify-Favorit (URI) gewählt.")
+            opt = {**opt, "spotify": {"instanz": inst, "uri": uri, "name": name}}
+        else:
+            iv, cover, fav = sp.get("intervall", 5), sp.get("cover", True), sp.get("favoriten", [])
+            if not ist_int(iv) or not 3 <= iv <= 60:
+                return None, f"Kachel {i}: Spotify-Abfrage-Intervall: 3 bis 60 Sekunden erlaubt"
+            if not isinstance(cover, bool):
+                return None, f"Kachel {i}: „cover“ muss wahr oder falsch sein"
+            if not isinstance(fav, list) or len(fav) > SPOTIFY_MAX_FAV:
+                return None, f"Kachel {i}: höchstens {SPOTIFY_MAX_FAV} Spotify-Favoriten erlaubt"
+            liste = []
+            for n, f in enumerate(fav, 1):
+                if not isinstance(f, dict) or not isinstance(f.get("uri", ""), str) or not isinstance(f.get("name", ""), str) \
+                        or len(f.get("uri", "")) > 256 or len(f.get("name", "")) > 47:
+                    return None, f"Kachel {i}, Favorit {n}: ungültig"
+                if f.get("uri"):
+                    liste.append({"uri": f["uri"], "name": f.get("name", "")})
+            opt = {**opt, "spotify": {"instanz": inst, "intervall": iv, "cover": cover, "favoriten": liste}}
+    elif "spotify" in opt:
+        opt = {k: v for k, v in opt.items() if k != "spotify"}   # wie Modul: Reste nach Typwechsel verwerfen
     return opt, None
 
 
@@ -1109,7 +1180,24 @@ def vorschau(k):
         return energie_paket(e.get("modus", "leistung"), w), None
     if typ == "kalender":
         return kalender_paket(opt.get("kalender") or {})
+    if typ == "spotify":
+        return spotify_paket(opt.get("spotify") or {})
     return None, f"Keine Vorschau für Typ „{typ}“"
+
+
+def spotify_paket(sp):
+    """Paket wie MQTT spotify/<id> (schnittstelle-kacheln-4.md 4), als käme es aus GET /me/player."""
+    inst = sp.get("instanz", 0) if isinstance(sp, dict) else 0
+    if not any(x["id"] == inst for x in SPOTIFY):
+        return None, "Keine Spotify-Instanz gewählt."
+    titel = [("Bohemian Rhapsody", "Queen", "A Night at the Opera", 355),
+             ("Clair de Lune", "Claude Debussy, Isao Tomita", "Snowflakes Are Dancing", 359),
+             ("Hotel California", "Eagles", "Hotel California", 391)]
+    jetzt = int(time.time())
+    t, a, al, laenge = titel[(jetzt // 120) % len(titel)]
+    return {"v": 1, "s": "play", "t": t, "a": a, "al": al, "len": laenge, "pos": jetzt % 120, "ts": jetzt,
+            "vol": 40, "vol_ok": 1, "sh": 0, "rp": 1, "like": 1, "dev": "Küche",
+            "c": "%08x" % ((jetzt // 120) % 0xFFFFFFFF), "dis": [], "err": ""}, None
 
 
 # ---------------------------------------------------------------------------
@@ -1184,6 +1272,8 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(teile.query, keep_blank_values=True)
         if "kamera" in q:
             return self.kamera_senden(q)
+        if "cover" in q:
+            return self.cover_senden(q)
         api = q.get("api", [None])[0]
         datei = q.get("datei", [None])[0]
         if api is None:
@@ -1224,7 +1314,7 @@ class Handler(BaseHTTPRequestHandler):
                     objekte.append(e)
                 raeume = sorted({o["raum"] for o in OBJEKTE if o["raum"]}, key=str.casefold)
             return self.senden(200, {"raeume": raeume, "kategorien": KATEGORIEN, "kalender": KALENDER,
-                                     "objekte": objekte})
+                                     "spotify": SPOTIFY, "objekte": objekte})
         if api == "verlauf":
             vid = q.get("id", [""])[0]
             stunden = q.get("stunden", ["24"])[0]
@@ -1260,6 +1350,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.senden(404, "Keine Kamerakachel mit diesem Index", "text/plain; charset=utf-8")
         if not ((k.get("optionen") or {}).get("kamera") or {}).get("url"):
             return self.senden(502, "Keine Kamera-Adresse eingetragen", "text/plain; charset=utf-8")
+        self.senden(200, TEST_JPEG, "image/jpeg")
+
+    def cover_senden(self, q):
+        """?cover=<KachelIndex, 0-basiert>&b=&h= (schnittstelle-kacheln-4.md 6): festes Test-JPEG."""
+        idx = q.get("cover", [""])[0]
+        with SPERRE:
+            kacheln = LAYOUT["kacheln"]
+            k = kacheln[int(idx)] if idx.isdigit() and int(idx) < len(kacheln) else None
+        if not k or k.get("typ") != "spotify":
+            return self.senden(404, "Keine Spotify-Kachel mit diesem Index", "text/plain; charset=utf-8")
+        if ((k.get("optionen") or {}).get("spotify") or {}).get("cover") is False:
+            return self.senden(404, "Cover ist ausgeschaltet", "text/plain; charset=utf-8")
         self.senden(200, TEST_JPEG, "image/jpeg")
 
     def datei_senden(self, name):
