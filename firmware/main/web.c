@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "web.h"
+#include "fw_update.h"
 #include "zugang.h"
 #include "ui.h"
 #include "anzeige_lock.h"
@@ -120,6 +121,7 @@ static void neustart_task(void *arg)
     esp_restart();
 }
 
+/* nur nach update_belegen(): gibt die gemeinsame Sperre wieder frei */
 static esp_err_t fehler(httpd_req_t *req, esp_ota_handle_t ota, const char *text)
 {
     ESP_LOGE(TAG, "Update abgebrochen: %s", text);
@@ -127,6 +129,7 @@ static esp_err_t fehler(httpd_req_t *req, esp_ota_handle_t ota, const char *text
         esp_ota_abort(ota);
     }
     anzeige(NULL);
+    update_freigeben();
     httpd_resp_set_status(req, "400 Bad Request");
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     return httpd_resp_sendstr(req, text);
@@ -136,6 +139,12 @@ static esp_err_t update(httpd_req_t *req)
 {
     if (!angemeldet(req)) {
         return ESP_OK;
+    }
+    /* gemeinsame Sperre mit dem Update per MQTT (fw_update.c) */
+    if (!update_belegen()) {
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        return httpd_resp_sendstr(req, "Update läuft bereits.");
     }
     const esp_partition_t *ziel = esp_ota_get_next_update_partition(NULL);
     if (!ziel) {
@@ -215,6 +224,7 @@ static esp_err_t update(httpd_req_t *req)
     e = esp_ota_end(ota);
     if (e != ESP_OK) {
         anzeige(NULL);
+        update_freigeben();
         httpd_resp_set_status(req, "400 Bad Request");
         return httpd_resp_sendstr(req, e == ESP_ERR_OTA_VALIDATE_FAILED
                                        ? "Firmware ist beschädigt (Prüfsumme falsch)."

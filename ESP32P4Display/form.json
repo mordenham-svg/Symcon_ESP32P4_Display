@@ -76,6 +76,47 @@
         },
         {
             "type": "ExpansionPanel",
+            "caption": "Firmware",
+            "items": [
+                {
+                    "type": "Label",
+                    "name": "FirmwareInfo",
+                    "caption": "Installiert: unbekannt · Im Ordner: keine Datei"
+                },
+                {
+                    "type": "Label",
+                    "name": "FirmwareOrdner",
+                    "caption": "Firmware-Ordner: <Symcon-Verzeichnis>/wanddisplay-firmware"
+                },
+                {
+                    "type": "Label",
+                    "caption": "Das Display lädt die Firmware selbst über den WebHook dieser Instanz (Port wie oben) und startet danach neu. Der Fortschritt steht in der Variable „Firmware-Update“."
+                },
+                {
+                    "type": "RowLayout",
+                    "items": [
+                        {
+                            "type": "Button",
+                            "caption": "Firmware aktualisieren",
+                            "onClick": "P4D_FirmwareAktualisieren($id, false);"
+                        },
+                        {
+                            "type": "Button",
+                            "caption": "Erneut installieren",
+                            "confirm": "Die Firmware wirklich erneut installieren? Das Display startet danach neu.",
+                            "onClick": "P4D_FirmwareAktualisieren($id, true);"
+                        },
+                        {
+                            "type": "Button",
+                            "caption": "Alle Displays aktualisieren",
+                            "onClick": "echo P4D_FirmwareAlleAktualisieren($id);"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "type": "ExpansionPanel",
             "caption": "Anzeige",
             "items": [
                 {
