@@ -1,0 +1,13 @@
+{
+    "id": "{B4C1E7A2-5D3F-4E8B-9A61-7F2C0D4E8A15}",
+    "name": "Wetter",
+    "type": 3,
+    "vendor": "",
+    "aliases": [
+        "Wetter (Open-Meteo)"
+    ],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "WTR"
+}

@@ -32,11 +32,13 @@ Verbindlicher Vertrag zwischen dem neuen Modul `Wetter/`, dem Display-Modul (`ES
 ```json
 {"v":1,"ts":1765200000,
  "jetzt":{"t":4.3,"g":1.2,"rh":87,"wind":14,"n":0.2,"code":61,"sym":"cloud-rain","txt":"Regen"},
- "tage":[{"d":"2026-12-08","wt":"Mo","sym":"cloud-rain","txt":"Regen","max":6.1,"min":2.0,"rp":80,"rmm":4.2},
-         {"d":"2026-12-09","wt":"Di","sym":"cloud-sun","txt":"Teilweise bewölkt","max":7.0,"min":1.5,"rp":20,"rmm":0.0}]}
+ "tage":[{"d":"2026-12-08","wt":"Di","sym":"cloud-rain","txt":"Regen","max":6.1,"min":2.0,"rp":80,"rmm":4.2},
+         {"d":"2026-12-09","wt":"Mi","sym":"cloud-sun","txt":"Teilweise bewölkt","max":7.0,"min":1.5,"rp":20,"rmm":0.0}]}
 ```
 - `wt`: deutscher Wochentag kurz; erster Tag = heute.
 - Temperaturen auf 0,1 °C gerundet; `rp` Regenwahrscheinlichkeit % (ganzzahlig), `rmm` mm.
+- Ohne Daten (noch kein Abruf): `{"v":1,"ts":0,"jetzt":null,"tage":[]}` – Display-Modul und Firmware müssen `jetzt: null` vertragen. `ts` = Zeit des Abrufs. Tagessymbole immer in Tag-Variante.
+- Status 202 im Wetter-Modul = kein Standort.
 
 ## 3. Display-Modul: Kachel `wetter`
 

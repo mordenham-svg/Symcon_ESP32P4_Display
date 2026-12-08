@@ -1,0 +1,66 @@
+{
+    "elements": [
+        {
+            "type": "Label",
+            "caption": "Wetterdaten von Open-Meteo (kostenlos, ohne Konto). Breite und Länge 0 / 0 = Standort aus der Symcon-Standortsteuerung übernehmen."
+        },
+        {
+            "type": "NumberSpinner",
+            "name": "Breite",
+            "caption": "Breite",
+            "suffix": "°",
+            "digits": 4,
+            "minimum": -90,
+            "maximum": 90
+        },
+        {
+            "type": "NumberSpinner",
+            "name": "Laenge",
+            "caption": "Länge",
+            "suffix": "°",
+            "digits": 4,
+            "minimum": -180,
+            "maximum": 180
+        },
+        {
+            "type": "NumberSpinner",
+            "name": "Intervall",
+            "caption": "Abruf alle",
+            "suffix": "min",
+            "minimum": 10,
+            "maximum": 120
+        },
+        {
+            "type": "NumberSpinner",
+            "name": "Tage",
+            "caption": "Vorhersage",
+            "suffix": "Tage",
+            "minimum": 1,
+            "maximum": 7
+        }
+    ],
+    "actions": [
+        {
+            "type": "Button",
+            "caption": "Jetzt abrufen",
+            "onClick": "echo WTR_Abrufen($id) ? 'Abruf erfolgreich.' : 'Abruf fehlgeschlagen (Status und Meldungen prüfen).';"
+        },
+        {
+            "type": "Button",
+            "caption": "Daten anzeigen",
+            "onClick": "echo json_encode(json_decode(WTR_Daten($id)), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);"
+        }
+    ],
+    "status": [
+        {
+            "code": 201,
+            "icon": "error",
+            "caption": "Abruf fehlgeschlagen (Netzwerk, Zeitüberschreitung oder HTTP-Fehler, siehe Meldungen/Debug)"
+        },
+        {
+            "code": 202,
+            "icon": "error",
+            "caption": "Kein Standort (Breite/Länge eintragen oder in der Standortsteuerung setzen)"
+        }
+    ]
+}
