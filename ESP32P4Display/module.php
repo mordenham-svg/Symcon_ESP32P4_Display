@@ -17,20 +17,26 @@ declare(strict_types=1);
  *   <basis>/kalender/<id> Symcon -> Display  {"v":1,"ts":..,"t":[{"s","e","g","ti","o","f"}]} (retained)
  *   <basis>/werte/<id>    Symcon -> Display  {"w":["21,5 °C","48 %"]} (docs/schnittstelle-kacheln-5.md 4, retained)
  *   <basis>/wetter/<id>   Symcon -> Display  {"v":1,"ts":..,"jetzt":{..}|null,"tage":[..]} (docs/schnittstelle-kacheln-6.md 2, retained)
+ *   <basis>/heizung/<id>  Symcon -> Display  {"soll":21.5,"st":"21,5 °C","it":"20,8 °C"} (docs/schnittstelle-kacheln-7.md 3.3, retained)
  *   <basis>/spotify/<id>  Symcon -> Display  Spotify-Zustand (docs/schnittstelle-kacheln-4.md 4, retained)
  *   <basis>/spotify/<id>/liste  Symcon -> Display  Geraete/Favoriten fuers Vollbild (nicht retained)
  *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","text":"..","zeit":1733500000} Kopfzeile (retained)
- *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl
+ *   <basis>/aktion/<id>   Display -> Symcon  "toggle" | "1" | Zahl | "hoch"/"runter" (Rollo) | "soll:21.5" (Heizung)
  *   <basis>/hallo         Display -> Symcon  Display ist (neu) verbunden -> alles senden
  *                                            Nutzlast {"modell":"lcd4b","version":"..."} (aeltere Firmware: leer/Text)
  *   <basis>/status        Display -> Symcon  "online" / "offline" (Last Will)
  *   <basis>/anwesenheit   Display -> Symcon  "1" / "0" (Radar)
+ *   <basis>/update        Symcon -> Display  Firmware-Auftrag {"pfad","port","version","groesse","sha256","erzwingen"}
+ *                                            (docs/schnittstelle-firmware-update.md 2.1, QoS 1, nicht retained)
+ *   <basis>/update/status Display -> Symcon  {"zustand":"laedt","prozent":40,"text":".."} (2.2)
  */
 class ESP32P4Display extends IPSModule
 {
     private const MQTT_SERVER = '{C6D2AEB3-6E1F-4B2E-8E69-3A1A00246850}';
     private const MQTT_TX = '{043EA491-0325-4ADD-8FC2-A30C8EEB4D3F}';
     private const WEBHOOK_CONTROL = '{015A6EB8-D6E5-4B93-B496-0D3F77AE9FE1}';
+    /** Dieses Modul (fuer die Firmware-Warteschlange ueber alle Displays) */
+    private const MODUL_ID = '{43E31D45-9BEB-4475-A6C4-9B0094E01AA6}';
 
     /** Standard-Port der Symcon-Verwaltungskonsole / des WebServers fuer Hooks (Eigenschaft "WebPort") */
     private const SYMCON_PORT = 3777;
@@ -62,7 +68,14 @@ class ESP32P4Display extends IPSModule
     private const MAX_TEXT = 47;
     private const MAX_SYMBOL = 63;
     private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'linie',
-        'kalender', 'kamera', 'spotify', 'spotify_fav', 'werte', 'wetter'];
+        'kalender', 'kamera', 'spotify', 'spotify_fav', 'werte', 'wetter', 'rollo', 'heizung', 'seite'];
+
+    /** Rollo/Heizung (docs/schnittstelle-kacheln-7.md 2, 3): Standardwerte */
+    private const ROLLO_HOCH = '0';
+    private const ROLLO_RUNTER = '100';
+    private const HEIZUNG_MIN = 5.0;
+    private const HEIZUNG_MAX = 30.0;
+    private const HEIZUNG_SCHRITT = 0.5;
 
     /** Archive Control (Kerninstanz) und Modul "Kalender" (Ordner Kalender/) */
     private const ARCHIV_MODUL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
@@ -123,6 +136,18 @@ class ESP32P4Display extends IPSModule
     private const KOPF_SCHALTER = ['zeigen' => true, 'titel' => true, 'uhr' => true, 'sekunden' => false,
         'datum' => false, 'wochentag' => false, 'wlan' => true];
 
+    /** Firmware-Update (docs/schnittstelle-firmware-update.md 1): Modell -> Projektname (= Dateiname ohne .bin) */
+    private const FIRMWARE_PROJEKTE = ['lcd5' => 'wanddisplay', 'lcd4b' => 'wanddisplay-4b', 'lcd7' => 'wanddisplay-7',
+        'lcd8' => 'wanddisplay-8', 'lcd10' => 'wanddisplay-10'];
+    private const FIRMWARE_MIN = 64 * 1024;
+    private const FIRMWARE_MAX = 8 * 1024 * 1024;
+    /** App-Beschreibung im .bin-Kopf (ab Byte 32) */
+    private const FIRMWARE_MAGIC = 0xABCD5432;
+    /** Zeitueberschreitung je Display in der Warteschlange bzw. fuer "Update laeuft" (s, 4.2) */
+    private const FIRMWARE_ZEITLIMIT = 360;
+    /** Takt der Warteschlange (ms, 4.2) */
+    private const FIRMWARE_TAKT = 10000;
+
     public function Create()
     {
         parent::Create();
@@ -153,15 +178,22 @@ class ESP32P4Display extends IPSModule
         $this->RegisterAttributeString('DisplayGemeldet', '{}');
         // Token fuer den Kamera-Bildabruf ohne Basic-Auth (32 Hex-Zeichen, einmal erzeugt)
         $this->RegisterAttributeString('KameraToken', '');
+        // Firmware-Update dieses Displays: {"zustand","prozent","text","zeit","ziel"} (Zielversion bis zum Erfolg)
+        $this->RegisterAttributeString('FirmwareZustand', '{}');
+        // Warteschlange "Alle Displays aktualisieren": {"offen":[ids],"aktuell":id,"ziel":"..","start":ts,"ergebnisse":[..]}
+        $this->RegisterAttributeString('FirmwareSchlange', '{}');
 
         $this->RegisterVariableBoolean('Online', 'Online', '', 1);
         $this->RegisterVariableBoolean('Anwesenheit', 'Anwesenheit', '~Presence', 2);
+        $this->RegisterVariableString('FirmwareUpdate', 'Firmware-Update', '', 3);
 
         // Timer (Intervall wird in ApplyChanges gesetzt); Ausfuehrung ueber RequestAction
         $this->RegisterTimer('Takt5', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerTakt5\', 0);');
         $this->RegisterTimer('EnergieTakt', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerEnergie\', 0);');
         $this->RegisterTimer('Mitternacht', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'TimerMitternacht\', 0);');
         $this->RegisterTimer('SpotifyTakt', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'SpotifyTakt\', 0);');
+        // nur aktiv, solange die Firmware-Warteschlange nicht leer ist
+        $this->RegisterTimer('FirmwareTakt', 0, 'IPS_RequestAction($_IPS[\'TARGET\'], \'FirmwareTakt\', 0);');
     }
 
     public function ApplyChanges()
@@ -206,6 +238,11 @@ class ESP32P4Display extends IPSModule
                 foreach ($this->werteBelegt($k) as $r) {
                     $vids[] = $r['vid'];
                 }
+            } elseif ($typ === 'heizung') {
+                // kacheln-7 3.3: Soll und Ist -> Paket heizung/<id>
+                $h = $this->heizungOptionen($o);
+                $vids[] = $h['soll'];
+                $vids[] = $h['ist'];
             } elseif ($typ === 'spotify' || $typ === 'spotify_fav') {
                 // CurrentTrack/Action/Volume/Device der Spotify-Instanz -> sofort neu abfragen (kacheln-4 3)
                 foreach (self::SPOTIFY_IDENTS as $ident) {
@@ -309,6 +346,11 @@ class ESP32P4Display extends IPSModule
                         break;
                     }
                 }
+            } elseif ($typ === 'heizung') {
+                $h = $this->heizungOptionen($this->optionen($k));
+                if ($h['soll'] === $SenderID || $h['ist'] === $SenderID) {
+                    $this->heizungSenden($id, $k, false);
+                }
             }
         }
         if (count($energieOffen) > 0) {
@@ -343,6 +385,8 @@ class ESP32P4Display extends IPSModule
             $this->SetValue('Online', $payload === 'online');
         } elseif ($rest === 'anwesenheit') {
             $this->SetValue('Anwesenheit', $payload === '1');
+        } elseif ($rest === 'update/status') {
+            $this->firmwareStatusAuswerten($payload);
         } elseif (strpos($rest, 'aktion/') === 0) {
             $this->aktion((int) substr($rest, 7), $payload);
         }
@@ -426,6 +470,13 @@ class ESP32P4Display extends IPSModule
                 if (is_array($element) && ($element['name'] ?? '') === 'DisplayGemeldet') {
                     $element['caption'] = $text;
                 }
+                if (is_array($element) && ($element['name'] ?? '') === 'FirmwareInfo') {
+                    $element['caption'] = $this->firmwareInfoText();
+                }
+                if (is_array($element) && ($element['name'] ?? '') === 'FirmwareOrdner') {
+                    $element['caption'] = 'Firmware-Ordner: ' . $this->firmwareOrdner()
+                        . ' (je Board eine Datei, z. B. wanddisplay.bin für lcd5; Upload auch im Editor)';
+                }
                 if (is_array($element) && ($element['name'] ?? '') === 'Ausrichtung') {
                     $element['visible'] = !$this->istQuadratisch($this->displayTyp());
                 }
@@ -458,6 +509,9 @@ class ESP32P4Display extends IPSModule
                 break;
             case 'SpotifyTakt':
                 $this->spotifyTakt();
+                break;
+            case 'FirmwareTakt':
+                $this->firmwareTakt();
                 break;
             default:
                 throw new Exception('Unbekannte Aktion: ' . $Ident);
@@ -566,6 +620,8 @@ class ESP32P4Display extends IPSModule
             . ', Version: ' . ($version !== '' ? $version : '(nicht gemeldet)'), 0);
         $this->modellPruefen(true);
         $this->UpdateFormField('DisplayGemeldet', 'caption', $this->gemeldetText());
+        $this->firmwareHallo($version);
+        $this->UpdateFormField('FirmwareInfo', 'caption', $this->firmwareInfoText());
     }
 
     /**
@@ -787,6 +843,14 @@ class ESP32P4Display extends IPSModule
             case 'spotify_fav':
                 $this->spotifyAktion($id, $k, $payload);
                 break;
+
+            case 'rollo':
+                $this->rolloAktion($id, $k, $payload);
+                break;
+
+            case 'heizung':
+                $this->heizungAktion($id, $k, $payload);
+                break;
         }
     }
 
@@ -819,7 +883,7 @@ class ESP32P4Display extends IPSModule
         return $farbe < 0 ? '' : sprintf('#%06X', $farbe & 0xFFFFFF);
     }
 
-    private function veroeffentlichen(string $unterthema, string $payload, bool $retain = true): void
+    private function veroeffentlichen(string $unterthema, string $payload, bool $retain = true, int $qos = 0): void
     {
         if (!$this->HasActiveParent()) {
             return;
@@ -829,7 +893,7 @@ class ESP32P4Display extends IPSModule
         $this->SendDataToParent(json_encode([
             'DataID'           => self::MQTT_TX,
             'PacketType'       => 3,
-            'QualityOfService' => 0,
+            'QualityOfService' => $qos,
             'Retain'           => $retain,
             'Topic'            => $topic,
             'Payload'          => $this->zumDatenfluss($payload),
@@ -869,7 +933,10 @@ class ESP32P4Display extends IPSModule
         return is_array($o) ? $o : [];
     }
 
-    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify, werte, wetter. */
+    /**
+     * Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify, werte,
+     * wetter, rollo, heizung, seite.
+     */
     private function konfigZusatz(array $eintrag, array $k): array
     {
         $o = $this->optionen($k);
@@ -964,6 +1031,29 @@ class ESP32P4Display extends IPSModule
         } elseif ($typ === 'wetter') {
             // kacheln-6 3: nur die Anzahl Tage (0 = nur "jetzt")
             $eintrag['wetter'] = ['tage' => $this->wetterOptionen($o)['tage']];
+        } elseif ($typ === 'rollo') {
+            // kacheln-7 2.2: ohne Steuerung zeigt das Display die Pfeile ausgegraut
+            $eintrag['rollo'] = ['steuerbar' => $this->rolloSteuerbar($this->rolloOptionen($o))];
+        } elseif ($typ === 'heizung') {
+            // kacheln-7 3.2: Bereich des Drehreglers (Editor-Feld, sonst Profil/Darstellung, sonst 5/30/0,5)
+            $h = $this->heizungOptionen($o);
+            $bereich = $this->heizungBereich($h);
+            $eintrag['heizung'] = [
+                'min'       => $bereich['min'],
+                'max'       => $bereich['max'],
+                'schritt'   => $bereich['schritt'],
+                'steuerbar' => $this->heizungSteuerbar($h),
+                'ist'       => $h['ist'] > 0 && IPS_VariableExists($h['ist']),
+            ];
+        } elseif ($typ === 'seite') {
+            // kacheln-7 4: Kacheltext leer -> Name der Zielseite
+            $ziel = $this->seiteZiel($o);
+            $eintrag['seite'] = ['ziel' => $ziel];
+            if ((string) ($eintrag['text'] ?? '') === '') {
+                $seiten = json_decode($this->ReadPropertyString('Seiten'), true);
+                $eintrag['text'] = is_array($seiten) && is_array($seiten[$ziel] ?? null)
+                    ? (string) ($seiten[$ziel]['Name'] ?? '') : '';
+            }
         }
         return $eintrag;
     }
@@ -996,7 +1086,7 @@ class ESP32P4Display extends IPSModule
         return false;
     }
 
-    /** Trend, Energie, Diagramm, Kalender, Spotify, Werte und Wetter einer Kachel senden (nach config bzw. per Timer). */
+    /** Trend, Energie, Diagramm, Kalender, Spotify, Werte, Wetter und Heizung einer Kachel senden (nach config bzw. per Timer). */
     private function zusatzSenden(int $id, array $k, bool $erzwingen): void
     {
         $this->trendSenden($id, $k, $erzwingen);
@@ -1020,6 +1110,9 @@ class ESP32P4Display extends IPSModule
                 break;
             case 'wetter':
                 $this->wetterSenden($id, $k, $erzwingen);
+                break;
+            case 'heizung':
+                $this->heizungSenden($id, $k, $erzwingen);
                 break;
         }
     }
@@ -3571,6 +3664,904 @@ class ESP32P4Display extends IPSModule
         $this->veroeffentlichen('wetter/' . $id, $json, true);
     }
 
+    // ---- Rollo, Heizung, Gehe zu Seite (docs/schnittstelle-kacheln-7.md) ----
+
+    /** Objekt-ID aus den Optionen (tolerant): Zahl >= 0, sonst 0. */
+    private function optionenID($w): int
+    {
+        return is_numeric($w) ? max(0, (int) $w) : 0;
+    }
+
+    /**
+     * optionen.rollo normalisiert (tolerant; beim Speichern schon geprueft):
+     * ['zustand', 'ziel', 'hoch', 'runter', 'skript']; hoch/runter leer -> "0" / "100".
+     */
+    private function rolloOptionen(array $o): array
+    {
+        $r = is_array($o['rollo'] ?? null) ? $o['rollo'] : [];
+        $erg = [
+            'zustand' => $this->optionenID($r['zustand'] ?? 0),
+            'ziel'    => $this->optionenID($r['ziel'] ?? 0),
+            'skript'  => $this->optionenID($r['skript'] ?? 0),
+        ];
+        foreach (['hoch' => self::ROLLO_HOCH, 'runter' => self::ROLLO_RUNTER] as $feld => $standard) {
+            $w = $r[$feld] ?? $standard;
+            if (is_bool($w)) {
+                $w = $w ? 'true' : 'false';
+            }
+            $w = is_scalar($w) ? trim((string) $w) : '';
+            $erg[$feld] = $w === '' ? $standard : $w;
+        }
+        return $erg;
+    }
+
+    /** Ziel-Variable eines Rollos (0 = dieselbe wie "zustand", kacheln-7 2.1). */
+    private function rolloZiel(array $r): int
+    {
+        return $r['ziel'] > 0 ? $r['ziel'] : $r['zustand'];
+    }
+
+    /** Rollo steuerbar? Skript vorhanden oder Ziel-Variable vorhanden mit Aktion (kacheln-7 2.2). */
+    private function rolloSteuerbar(array $r): bool
+    {
+        if ($r['skript'] > 0 && IPS_ScriptExists($r['skript'])) {
+            return true;
+        }
+        $ziel = $this->rolloZiel($r);
+        return $ziel > 0 && IPS_VariableExists($ziel) && HasAction($ziel);
+    }
+
+    /**
+     * Text aus dem Editor ("hoch"/"runter") passend zum Variablentyp umwandeln (kacheln-7 2.1):
+     * bool "true"/"1" -> true; int/float mit Komma oder Punkt; string unveraendert. null = keine Zahl.
+     */
+    private function rolloWert(int $vid, string $text)
+    {
+        $t = trim($text);
+        $zahl = str_replace(',', '.', $t);
+        switch (IPS_GetVariable($vid)['VariableType']) {
+            case VARIABLETYPE_BOOLEAN:
+                return in_array(strtolower($t), ['true', '1'], true);
+            case VARIABLETYPE_INTEGER:
+                return is_numeric($zahl) ? (int) round((float) $zahl) : null;
+            case VARIABLETYPE_FLOAT:
+                return is_numeric($zahl) ? (float) $zahl : null;
+            default:
+                return $text;
+        }
+    }
+
+    /** aktion/<id> "hoch" | "runter": Skript starten bzw. RequestAction auf die Ziel-Variable (kacheln-7 2.1, 2.3). */
+    private function rolloAktion(int $id, array $k, string $payload): void
+    {
+        $richtung = trim($payload);
+        if ($richtung !== 'hoch' && $richtung !== 'runter') {
+            $this->SendDebug('Rollo', 'Kachel ' . $id . ': unbekannte Aktion „' . $payload . '“', 0);
+            return;
+        }
+        $r = $this->rolloOptionen($this->optionen($k));
+        if ($r['skript'] > 0 && IPS_ScriptExists($r['skript'])) {
+            IPS_RunScriptEx($r['skript'], [
+                'VALUE'    => $richtung,
+                'SENDER'   => 'Wanddisplay',
+                'INSTANCE' => $this->InstanceID,
+                'KACHEL'   => $id,
+            ]);
+            return;
+        }
+        $ziel = $this->rolloZiel($r);
+        if ($ziel <= 0 || !IPS_VariableExists($ziel) || !HasAction($ziel)) {
+            $this->SendDebug('Rollo', 'Kachel ' . $id . ': keine Ziel-Variable mit Aktion', 0);
+            return;
+        }
+        $wert = $this->rolloWert($ziel, $r[$richtung]);
+        if ($wert === null) {
+            $this->SendDebug('Rollo', 'Kachel ' . $id . ': „' . $r[$richtung] . '“ ist keine Zahl', 0);
+            return;
+        }
+        RequestAction($ziel, $wert);
+    }
+
+    /** optionen.heizung normalisiert (tolerant): ['soll', 'ist', 'min', 'max', 'schritt'] (0 = leer). */
+    private function heizungOptionen(array $o): array
+    {
+        $h = is_array($o['heizung'] ?? null) ? $o['heizung'] : [];
+        $zahl = function ($w): float {
+            return is_numeric($w) && is_finite((float) $w) ? (float) $w : 0.0;
+        };
+        return [
+            'soll'    => $this->optionenID($h['soll'] ?? 0),
+            'ist'     => $this->optionenID($h['ist'] ?? 0),
+            'min'     => $zahl($h['min'] ?? 0),
+            'max'     => $zahl($h['max'] ?? 0),
+            'schritt' => $zahl($h['schritt'] ?? 0),
+        ];
+    }
+
+    /** Heizung steuerbar? Soll-Variable vorhanden mit Aktion. */
+    private function heizungSteuerbar(array $h): bool
+    {
+        return $h['soll'] > 0 && IPS_VariableExists($h['soll']) && HasAction($h['soll']);
+    }
+
+    /**
+     * Bereich des Drehreglers (kacheln-7 3.1): Editor-Felder min/max/schritt (leer/0 -> aus Profil bzw. Darstellung
+     * der Soll-Variable: MinValue/MaxValue/StepSize), sonst 5 / 30 / 0,5. Rueckgabe ['min', 'max', 'schritt'].
+     */
+    private function heizungBereich(array $h): array
+    {
+        $pMin = null;
+        $pMax = null;
+        $pSchritt = null;
+        $vid = (int) $h['soll'];
+        if ($vid > 0 && IPS_VariableExists($vid)) {
+            try {
+                $v = IPS_GetVariable($vid);
+                $d = $this->darstellung($vid, $v);
+                $profilName = (string) ($v['VariableCustomProfile'] ?? '');
+                if ($profilName === '') {
+                    $profilName = (string) ($v['VariableProfile'] ?? '');
+                }
+                if ($profilName === '') {
+                    $profilName = $d['profil'];
+                }
+                if ($profilName !== '' && IPS_VariableProfileExists($profilName)) {
+                    $p = IPS_GetVariableProfile($profilName);
+                    if (is_numeric($p['MinValue'] ?? null) && is_numeric($p['MaxValue'] ?? null)) {
+                        $pMin = (float) $p['MinValue'];
+                        $pMax = (float) $p['MaxValue'];
+                    }
+                    if (is_numeric($p['StepSize'] ?? null)) {
+                        $pSchritt = (float) $p['StepSize'];
+                    }
+                }
+                // Symcon-8-Darstellung hat Vorrang (wie variablenInfo)
+                if ($d['min'] !== null && $d['max'] !== null) {
+                    $pMin = $d['min'];
+                    $pMax = $d['max'];
+                }
+                if ($d['schritt'] !== null) {
+                    $pSchritt = $d['schritt'];
+                }
+            } catch (Throwable $e) {
+                $this->SendDebug('Heizung', 'Profil von #' . $vid . ': ' . $e->getMessage(), 0);
+            }
+        }
+        // Profile ohne Bereich (z. B. 0/0) nicht verwenden
+        if ($pMin === null || $pMax === null || !is_finite($pMin) || !is_finite($pMax) || $pMax <= $pMin) {
+            $pMin = null;
+            $pMax = null;
+        }
+        $min = $h['min'] != 0.0 ? $h['min'] : ($pMin ?? self::HEIZUNG_MIN);
+        $max = $h['max'] != 0.0 ? $h['max'] : ($pMax ?? self::HEIZUNG_MAX);
+        if ($max <= $min) {
+            $min = self::HEIZUNG_MIN;
+            $max = self::HEIZUNG_MAX;
+        }
+        if ($h['schritt'] > 0) {
+            $schritt = $h['schritt'];
+        } elseif ($pSchritt !== null && is_finite($pSchritt) && $pSchritt > 0) {
+            $schritt = $pSchritt;
+        } else {
+            $schritt = self::HEIZUNG_SCHRITT;
+        }
+        $schritt = min($schritt, $max - $min);
+        return ['min' => $min, 'max' => $max, 'schritt' => $schritt];
+    }
+
+    /**
+     * Paket <topic>/heizung/<id> (kacheln-7 3.3): {"soll": Zahl, "st": Soll formatiert, "it": Ist formatiert}.
+     * "soll"/"st" fehlen ohne Soll-Variable, "it" ohne Ist-Variable.
+     */
+    private function heizungPaket(array $o): array
+    {
+        $h = $this->heizungOptionen($o);
+        $paket = [];
+        if ($h['soll'] > 0 && IPS_VariableExists($h['soll'])) {
+            try {
+                $w = @GetValue($h['soll']);
+            } catch (Throwable $e) {
+                $w = null;
+            }
+            $paket['soll'] = is_numeric($w) && is_finite((float) $w) ? round((float) $w, 3) : 0.0;
+            $paket['st'] = $this->formatiert($h['soll']);
+        }
+        if ($h['ist'] > 0 && IPS_VariableExists($h['ist'])) {
+            $paket['it'] = $this->formatiert($h['ist']);
+        }
+        return $paket;
+    }
+
+    /** <topic>/heizung/<id> (retained, nur bei Aenderung, kacheln-7 3.3). */
+    private function heizungSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $paket = $this->heizungPaket($this->optionen($k));
+        $json = count($paket) > 0
+            ? (string) json_encode($paket, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION)
+            : '{}';
+        $hash = md5($json);
+        if (!$erzwingen && $this->GetBuffer('Heizung_' . $id) === $hash) {
+            return;
+        }
+        $this->SetBuffer('Heizung_' . $id, $hash);
+        $this->veroeffentlichen('heizung/' . $id, $json, true);
+    }
+
+    /**
+     * aktion/<id> "soll:21.5" (Punkt als Dezimaltrenner): auf [min, max] begrenzen, auf "schritt" runden,
+     * RequestAction auf die Soll-Variable (kacheln-7 3.3).
+     */
+    private function heizungAktion(int $id, array $k, string $payload): void
+    {
+        $p = trim($payload);
+        $zahl = strpos($p, 'soll:') === 0 ? str_replace(',', '.', trim(substr($p, 5))) : '';
+        if ($zahl === '' || !is_numeric($zahl) || !is_finite((float) $zahl)) {
+            $this->SendDebug('Heizung', 'Kachel ' . $id . ': unbekannte Aktion „' . $payload . '“', 0);
+            return;
+        }
+        $h = $this->heizungOptionen($this->optionen($k));
+        if (!$this->heizungSteuerbar($h)) {
+            $this->SendDebug('Heizung', 'Kachel ' . $id . ': keine Soll-Variable mit Aktion', 0);
+            return;
+        }
+        $b = $this->heizungBereich($h);
+        $w = max($b['min'], min($b['max'], (float) $zahl));
+        if ($b['schritt'] > 0) {
+            $w = round($w / $b['schritt']) * $b['schritt'];
+            $w = max($b['min'], min($b['max'], $w));
+        }
+        $w = round($w, 4);   // Rundungsreste (z. B. 21.500000001) entfernen
+        if (IPS_GetVariable($h['soll'])['VariableType'] === VARIABLETYPE_INTEGER) {
+            RequestAction($h['soll'], (int) round($w));
+        } else {
+            RequestAction($h['soll'], (float) $w);
+        }
+    }
+
+    /** optionen.seite.ziel (0-basierter Seitenindex, kacheln-7 4.1); ungueltig -> 0. */
+    private function seiteZiel(array $o): int
+    {
+        $s = is_array($o['seite'] ?? null) ? $o['seite'] : [];
+        return $this->optionenID($s['ziel'] ?? 0);
+    }
+
+    // ------------------------------------------------------------------
+    // Firmware-Update aus Symcon (docs/schnittstelle-firmware-update.md)
+    // ------------------------------------------------------------------
+
+    /**
+     * P4D_FirmwareAktualisieren: passende Firmware aus dem Ordner per MQTT-Auftrag (<topic>/update) an dieses
+     * Display schicken (4.1). Meldung per echo (Konsolen-Knopf); false bei Problem.
+     */
+    public function FirmwareAktualisieren(bool $erzwingen): bool
+    {
+        $text = '';
+        $ok = $this->firmwareStarten($erzwingen, $text);
+        echo $text;
+        return $ok;
+    }
+
+    /**
+     * P4D_FirmwareAlleAktualisieren: alle Displays (Instanzen dieses Moduls), die online sind und fuer die eine
+     * andere Version im Ordner liegt, nacheinander aktualisieren (Warteschlange in dieser Instanz, 4.2).
+     */
+    public function FirmwareAlleAktualisieren(): string
+    {
+        $ok = false;
+        return $this->firmwareAlle($ok);
+    }
+
+    /**
+     * P4D_FirmwareZustand: {"modell","version","verfuegbar","zustand","prozent","text","zeit"} (4.1),
+     * zusaetzlich "online" und "meldung" (letzte Meldung von FirmwareAktualisieren) fuer die Warteschlange.
+     */
+    public function FirmwareZustand(): string
+    {
+        $z = $this->firmwareZustandLesen();
+        $modell = $this->firmwareModell();
+        $datei = $this->firmwareDatei($modell);
+        return (string) json_encode([
+            'modell'     => $modell,
+            'version'    => $this->gemeldet()['version'],
+            'verfuegbar' => $datei === null ? '' : $datei['version'],
+            'zustand'    => $z['zustand'],
+            'prozent'    => $z['prozent'],
+            'text'       => $z['text'],
+            'zeit'       => $z['zeit'],
+            'online'     => (bool) $this->GetValue('Online'),
+            'meldung'    => $this->GetBuffer('FirmwareMeldung'),
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /** Gemeinsamer Ordner aller Instanzen (1); wird bei Bedarf angelegt. */
+    private function firmwareOrdner(): string
+    {
+        $ordner = IPS_GetKernelDir() . 'wanddisplay-firmware' . DIRECTORY_SEPARATOR;
+        if (!is_dir($ordner)) {
+            @mkdir($ordner, 0775, true);
+        }
+        return $ordner;
+    }
+
+    /** Modell fuer die Firmware: gemeldetes Modell (hallo), ersatzweise Eigenschaft "Displaytyp" (3). */
+    private function firmwareModell(): string
+    {
+        $modell = $this->gemeldet()['modell'];
+        return isset(self::FIRMWARE_PROJEKTE[$modell]) ? $modell : $this->displayTyp();
+    }
+
+    /** Textfeld aus dem .bin-Kopf (bis zum ersten \0, nur druckbares ASCII). */
+    private function firmwareFeld(string $kopf, int $start, int $laenge): string
+    {
+        $s = substr($kopf, $start, $laenge);
+        $ende = strpos($s, "\0");
+        if ($ende !== false) {
+            $s = substr($s, 0, $ende);
+        }
+        return $this->kurzText($s, $laenge);
+    }
+
+    /**
+     * Kopf einer .bin pruefen (1): Byte 0 = 0xE9, Magic 0xABCD5432 ab Byte 32, Projektname aus der Tabelle,
+     * Groesse 64 KB bis 8 MB. Liefert modell, projekt, datei, version, zeit, datum, idf, groesse; sonst null + $fehler.
+     */
+    private function firmwareKopf(string $kopf, int $groesse, string &$fehler): ?array
+    {
+        if (strlen($kopf) < 176 || ord($kopf[0]) !== 0xE9) {
+            $fehler = 'Keine ESP32-Firmware (das erste Byte muss 0xE9 sein).';
+            return null;
+        }
+        $magic = unpack('V', substr($kopf, 32, 4));
+        if (!is_array($magic) || (int) $magic[1] !== self::FIRMWARE_MAGIC) {
+            $fehler = 'Keine App-Beschreibung im Firmware-Kopf (Magic falsch).';
+            return null;
+        }
+        $projekt = $this->firmwareFeld($kopf, 80, 32);
+        $modell = array_search($projekt, self::FIRMWARE_PROJEKTE, true);
+        if ($modell === false) {
+            $fehler = 'Unbekannter Projektname „' . $projekt . '“ (erwartet: ' . implode(', ', self::FIRMWARE_PROJEKTE) . ').';
+            return null;
+        }
+        if ($groesse < self::FIRMWARE_MIN || $groesse > self::FIRMWARE_MAX) {
+            $fehler = 'Größe ' . $groesse . ' Byte unzulässig (erlaubt 64 KB bis 8 MB).';
+            return null;
+        }
+        $version = $this->firmwareFeld($kopf, 48, 32);
+        if ($version === '') {
+            $fehler = 'Keine Version im Firmware-Kopf.';
+            return null;
+        }
+        return [
+            'modell'  => (string) $modell,
+            'projekt' => $projekt,
+            'datei'   => $projekt . '.bin',
+            'version' => $version,
+            'zeit'    => $this->firmwareFeld($kopf, 112, 16),
+            'datum'   => $this->firmwareFeld($kopf, 128, 16),
+            'idf'     => $this->firmwareFeld($kopf, 144, 32),
+            'groesse' => $groesse,
+        ];
+    }
+
+    /** Gueltige Firmware-Datei fuer ein Modell im Ordner (mit "pfad"), sonst null. */
+    private function firmwareDatei(string $modell): ?array
+    {
+        if (!isset(self::FIRMWARE_PROJEKTE[$modell])) {
+            return null;
+        }
+        $pfad = $this->firmwareOrdner() . self::FIRMWARE_PROJEKTE[$modell] . '.bin';
+        clearstatcache(true, $pfad);
+        if (!is_file($pfad)) {
+            return null;
+        }
+        $groesse = @filesize($pfad);
+        $f = $groesse === false ? false : @fopen($pfad, 'rb');
+        if ($f === false) {
+            return null;
+        }
+        $kopf = (string) fread($f, 256);
+        fclose($f);
+        $fehler = '';
+        $info = $this->firmwareKopf($kopf, (int) $groesse, $fehler);
+        if ($info === null || $info['modell'] !== $modell) {
+            $this->SendDebug('Firmware', basename($pfad) . ' ungültig: '
+                . ($info === null ? $fehler : 'Projektname passt nicht zum Dateinamen'), 0);
+            return null;
+        }
+        $info['pfad'] = $pfad;
+        return $info;
+    }
+
+    /** Zustand des letzten Updates dieses Displays: zustand, prozent, text, zeit, ziel. */
+    private function firmwareZustandLesen(): array
+    {
+        $d = json_decode($this->ReadAttributeString('FirmwareZustand'), true);
+        if (!is_array($d)) {
+            $d = [];
+        }
+        return [
+            'zustand' => is_string($d['zustand'] ?? null) ? $d['zustand'] : '',
+            'prozent' => max(0, min(100, (int) ($d['prozent'] ?? 0))),
+            'text'    => is_string($d['text'] ?? null) ? $d['text'] : '',
+            'zeit'    => (int) ($d['zeit'] ?? 0),
+            'ziel'    => is_string($d['ziel'] ?? null) ? $d['ziel'] : '',
+        ];
+    }
+
+    /** Zustand merken (Attribut) und in der Variable "FirmwareUpdate" anzeigen (4.3). */
+    private function firmwareZustandSetzen(string $zustand, int $prozent, string $text, string $ziel): void
+    {
+        $this->WriteAttributeString('FirmwareZustand', (string) json_encode([
+            'zustand' => $zustand,
+            'prozent' => $prozent,
+            'text'    => $text,
+            'zeit'    => time(),
+            'ziel'    => $ziel,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
+        $anzeige = $text;
+        if ($zustand === 'laedt' && strpos($text, '%') === false) {
+            $anzeige .= ' (' . $prozent . ' %)';
+        }
+        $this->SetValue('FirmwareUpdate', $anzeige);
+    }
+
+    /** Laeuft gerade ein Update (start/laedt, letzte Meldung juenger als das Zeitlimit)? */
+    private function firmwareLaeuft(array $z): bool
+    {
+        return in_array($z['zustand'] ?? '', ['start', 'laedt'], true)
+            && time() - (int) ($z['zeit'] ?? 0) < self::FIRMWARE_ZEITLIMIT;
+    }
+
+    /** Text vom Display: Steuerzeichen entfernen, kuerzen (UTF-8). */
+    private function firmwareText($wert): string
+    {
+        if (!is_scalar($wert)) {
+            return '';
+        }
+        $s = (string) preg_replace('/[\x00-\x1F\x7F]/u', '', (string) $wert);
+        return mb_substr(trim($s), 0, 120);
+    }
+
+    /** Auftrag senden und Meldung merken (Buffer "FirmwareMeldung" fuer P4D_FirmwareZustand). */
+    private function firmwareStarten(bool $erzwingen, string &$text): bool
+    {
+        $ok = $this->firmwareAuftrag($erzwingen, $text);
+        $this->SetBuffer('FirmwareMeldung', $text);
+        $this->SendDebug('Firmware', $text, 0);
+        return $ok;
+    }
+
+    /** Pruefungen aus 4.1 und Auftrag <topic>/update (2.1, QoS 1, nicht retained). */
+    private function firmwareAuftrag(bool $erzwingen, string &$text): bool
+    {
+        if (!(bool) $this->GetValue('Online')) {
+            $text = 'Display offline';
+            return false;
+        }
+        if (!$this->HasActiveParent()) {
+            $text = 'Keine Verbindung zum MQTT-Server';
+            return false;
+        }
+        $g = $this->gemeldet();
+        if ($g['modell'] === '') {
+            $text = 'Das Display hat kein Modell gemeldet (Firmware zu alt für Updates aus Symcon)';
+            return false;
+        }
+        if (!isset(self::FIRMWARE_PROJEKTE[$g['modell']])) {
+            $text = 'Unbekanntes Modell „' . $g['modell'] . '“';
+            return false;
+        }
+        $datei = $this->firmwareDatei($g['modell']);
+        if ($datei === null) {
+            $text = 'Keine Firmware für ' . $g['modell'] . ' im Ordner ' . $this->firmwareOrdner();
+            return false;
+        }
+        if (!$erzwingen && $datei['version'] === $g['version']) {
+            $text = 'Version ' . $datei['version'] . ' läuft bereits';
+            return false;
+        }
+        if ($this->firmwareLaeuft($this->firmwareZustandLesen())) {
+            $text = 'Update läuft bereits';
+            return false;
+        }
+        $sha = hash_file('sha256', $datei['pfad']);
+        if (!is_string($sha) || strlen($sha) !== 64) {
+            $text = 'Firmware-Datei nicht lesbar';
+            return false;
+        }
+        $auftrag = [
+            'pfad'      => $this->hookPfad() . '?firmware=1&k=' . $this->kameraToken(),
+            'port'      => $this->webPort(),
+            'version'   => $datei['version'],
+            'groesse'   => $datei['groesse'],
+            'sha256'    => strtolower($sha),
+            'erzwingen' => $erzwingen,
+        ];
+        $this->veroeffentlichen('update', (string) json_encode($auftrag, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), false, 1);
+        $this->firmwareZustandSetzen('start', 0, 'Update auf Version ' . $datei['version'] . ' angefordert', $datei['version']);
+        $text = 'Update auf Version ' . $datei['version'] . ' an das Display geschickt';
+        return true;
+    }
+
+    /** Topic "update/status" (2.2) auswerten. */
+    private function firmwareStatusAuswerten(string $payload): void
+    {
+        $d = json_decode($payload, true);
+        if (!is_array($d)) {
+            return;
+        }
+        $zustand = is_string($d['zustand'] ?? null) ? $d['zustand'] : '';
+        $standard = ['start' => 'Update gestartet', 'laedt' => 'Firmware wird geladen', 'fertig' => 'Update erfolgreich',
+            'fehler' => 'Update fehlgeschlagen'];
+        if (!isset($standard[$zustand])) {
+            return;
+        }
+        $prozent = is_numeric($d['prozent'] ?? null) ? max(0, min(100, (int) $d['prozent'])) : 0;
+        if ($zustand === 'fertig') {
+            $prozent = 100;
+        }
+        $text = $this->firmwareText($d['text'] ?? '');
+        if ($text === '') {
+            $text = $standard[$zustand];
+        }
+        // bei Fehler kein Ziel mehr (hallo meldet dann nichts als Erfolg)
+        $ziel = $zustand === 'fehler' ? '' : $this->firmwareZustandLesen()['ziel'];
+        $this->firmwareZustandSetzen($zustand, $prozent, $text, $ziel);
+    }
+
+    /**
+     * Nach "hallo": Zielversion erreicht -> "Version x installiert" (4.3). Hat das Display "fertig" gemeldet und
+     * laeuft danach doch eine andere Version, hat der Rueckfallschutz gegriffen -> Fehler.
+     */
+    private function firmwareHallo(string $version): void
+    {
+        if ($version === '') {
+            return;
+        }
+        $z = $this->firmwareZustandLesen();
+        if ($z['ziel'] !== '') {
+            if ($version === $z['ziel']) {
+                $this->firmwareZustandSetzen('fertig', 100, 'Version ' . $version . ' installiert', '');
+            } elseif ($z['zustand'] === 'fertig') {
+                $this->firmwareZustandSetzen('fehler', 0, 'Neue Firmware nicht übernommen, es läuft Version ' . $version, '');
+            }
+            return;
+        }
+        if ((string) $this->GetValue('FirmwareUpdate') === '') {
+            $this->SetValue('FirmwareUpdate', 'Version ' . $version . ' installiert');
+        }
+    }
+
+    /** Label im Formular (4.4). */
+    private function firmwareInfoText(): string
+    {
+        $version = $this->gemeldet()['version'];
+        $modell = $this->firmwareModell();
+        $datei = $this->firmwareDatei($modell);
+        return 'Installiert: ' . ($version !== '' ? $version : 'unbekannt') . ' (' . $modell . ') · Im Ordner: '
+            . ($datei !== null ? $datei['version'] : 'keine Datei');
+    }
+
+    /** P4D_FirmwareZustand einer Instanz dieses Moduls (eigene direkt), normalisiert; null bei Fehler. */
+    private function firmwareZustandVon(int $id): ?array
+    {
+        try {
+            $json = $id === $this->InstanceID ? $this->FirmwareZustand() : @P4D_FirmwareZustand($id);
+        } catch (Throwable $e) {
+            return null;
+        }
+        $z = is_string($json) ? json_decode($json, true) : null;
+        if (!is_array($z)) {
+            return null;
+        }
+        $text = function (string $schluessel) use ($z): string {
+            return is_scalar($z[$schluessel] ?? null) ? (string) $z[$schluessel] : '';
+        };
+        return [
+            'modell'     => $text('modell'),
+            'version'    => $text('version'),
+            'verfuegbar' => $text('verfuegbar'),
+            'zustand'    => $text('zustand'),
+            'prozent'    => (int) ($z['prozent'] ?? 0),
+            'text'       => $text('text'),
+            'zeit'       => (int) ($z['zeit'] ?? 0),
+            'online'     => !empty($z['online']),
+            'meldung'    => $text('meldung'),
+        ];
+    }
+
+    /** Update fuer eine Instanz dieses Moduls starten (fremde ueber P4D_); [ok, Meldung]. */
+    private function firmwareStartenFuer(int $id, bool $erzwingen): array
+    {
+        if ($id === $this->InstanceID) {
+            $text = '';
+            $ok = $this->firmwareStarten($erzwingen, $text);
+            return [$ok, $text];
+        }
+        // P4D_FirmwareAktualisieren meldet per echo: abfangen, damit nichts in Antworten/Log landet
+        ob_start();
+        try {
+            $ok = (bool) @P4D_FirmwareAktualisieren($id, $erzwingen);
+        } catch (Throwable $e) {
+            $ok = false;
+            echo $e->getMessage();
+        }
+        $ausgabe = trim((string) ob_get_clean());
+        $z = $this->firmwareZustandVon($id);
+        $text = $z !== null && $z['meldung'] !== '' ? $z['meldung'] : $ausgabe;
+        if ($text === '') {
+            $text = $ok ? 'Update angefordert' : 'Update nicht möglich';
+        }
+        return [$ok, $text];
+    }
+
+    /** Warteschlange (4.2) normalisiert. */
+    private function firmwareSchlange(): array
+    {
+        $d = json_decode($this->ReadAttributeString('FirmwareSchlange'), true);
+        if (!is_array($d)) {
+            $d = [];
+        }
+        $offen = [];
+        foreach (is_array($d['offen'] ?? null) ? $d['offen'] : [] as $id) {
+            $offen[] = (int) $id;
+        }
+        $ergebnisse = [];
+        foreach (is_array($d['ergebnisse'] ?? null) ? $d['ergebnisse'] : [] as $e) {
+            if (is_array($e)) {
+                $ergebnisse[] = ['name' => (string) ($e['name'] ?? ''), 'ok' => !empty($e['ok']), 'text' => (string) ($e['text'] ?? '')];
+            }
+        }
+        return [
+            'offen'      => $offen,
+            'aktuell'    => (int) ($d['aktuell'] ?? 0),
+            'ziel'       => is_string($d['ziel'] ?? null) ? $d['ziel'] : '',
+            'start'      => (int) ($d['start'] ?? 0),
+            'ergebnisse' => $ergebnisse,
+        ];
+    }
+
+    private function firmwareSchlangeSchreiben(array $s): void
+    {
+        $this->WriteAttributeString('FirmwareSchlange', (string) json_encode($s, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    /** Warteschlange fuellen und erstes Display starten; $ok = Schlange laeuft. */
+    private function firmwareAlle(bool &$ok): string
+    {
+        $ok = false;
+        $schlange = $this->firmwareSchlange();
+        if ($schlange['aktuell'] > 0 || count($schlange['offen']) > 0) {
+            return 'Die Warteschlange läuft bereits (' . (count($schlange['offen']) + ($schlange['aktuell'] > 0 ? 1 : 0))
+                . ' Displays offen)';
+        }
+        $offen = [];
+        foreach (IPS_GetInstanceListByModuleID(self::MODUL_ID) as $id) {
+            $id = (int) $id;
+            $z = $this->firmwareZustandVon($id);
+            if ($z === null) {
+                continue;
+            }
+            // nie zwei Displays gleichzeitig (auch kein Einzel-Update nebenher)
+            if ($this->firmwareLaeuft($z)) {
+                return 'Es läuft bereits ein Firmware-Update (' . IPS_GetName($id) . ')';
+            }
+            if ($z['online'] && $z['verfuegbar'] !== '' && $z['verfuegbar'] !== $z['version']) {
+                $offen[] = $id;
+            }
+        }
+        $anzahl = count($offen);
+        $text = $anzahl . ($anzahl === 1 ? ' Display' : ' Displays') . ' in der Warteschlange';
+        if ($anzahl === 0) {
+            return $text;
+        }
+        $ok = true;
+        $this->firmwareSchlangeSchreiben(['offen' => $offen, 'aktuell' => 0, 'ziel' => '', 'start' => 0, 'ergebnisse' => []]);
+        $this->LogMessage('Firmware-Update: ' . $text, KL_MESSAGE);
+        $this->firmwareTakt();
+        return $text;
+    }
+
+    /** Ergebnis eines Displays merken und ins Log schreiben. */
+    private function firmwareErgebnis(array &$s, string $name, bool $ok, string $text): void
+    {
+        $s['ergebnisse'][] = ['name' => $name, 'ok' => $ok, 'text' => $text];
+        $this->LogMessage('Firmware-Update ' . $name . ': ' . $text, $ok ? KL_MESSAGE : KL_WARNING);
+    }
+
+    /** Timer "FirmwareTakt" (10 s): aktuelles Display pruefen, ggf. naechstes starten, am Ende Zusammenfassung. */
+    private function firmwareTakt(): void
+    {
+        $s = $this->firmwareSchlange();
+        if ($s['aktuell'] > 0) {
+            $id = $s['aktuell'];
+            $name = IPS_ObjectExists($id) ? IPS_GetName($id) : ('#' . $id);
+            $z = IPS_InstanceExists($id) ? $this->firmwareZustandVon($id) : null;
+            $ergebnis = null;
+            if ($z === null) {
+                $ergebnis = [false, 'Instanz nicht erreichbar'];
+            } elseif ($s['ziel'] !== '' && $z['version'] === $s['ziel']) {
+                $ergebnis = [true, 'Version ' . $s['ziel'] . ' installiert'];
+            } elseif ($z['zustand'] === 'fehler') {
+                $ergebnis = [false, $z['text'] !== '' ? $z['text'] : 'Update fehlgeschlagen'];
+            } elseif (time() - $s['start'] > self::FIRMWARE_ZEITLIMIT) {
+                $ergebnis = [false, 'Zeitüberschreitung'];
+            }
+            if ($ergebnis === null) {
+                $this->SetTimerInterval('FirmwareTakt', self::FIRMWARE_TAKT);
+                return;
+            }
+            $this->firmwareErgebnis($s, $name, $ergebnis[0], $ergebnis[1]);
+            $s['aktuell'] = 0;
+            $s['ziel'] = '';
+            $s['start'] = 0;
+        }
+
+        // naechstes Display starten (nie zwei gleichzeitig)
+        while ($s['aktuell'] === 0 && count($s['offen']) > 0) {
+            $id = (int) array_shift($s['offen']);
+            if (!IPS_InstanceExists($id)) {
+                continue;
+            }
+            $name = IPS_GetName($id);
+            [$ok, $text] = $this->firmwareStartenFuer($id, false);
+            if ($ok) {
+                $z = $this->firmwareZustandVon($id);
+                $s['aktuell'] = $id;
+                $s['ziel'] = $z === null ? '' : $z['verfuegbar'];
+                $s['start'] = time();
+                $this->LogMessage('Firmware-Update ' . $name . ': ' . $text, KL_MESSAGE);
+                continue;
+            }
+            // inzwischen schon aktuell -> zaehlt als Erfolg
+            $z = $this->firmwareZustandVon($id);
+            $aktuell = $z !== null && $z['verfuegbar'] !== '' && $z['verfuegbar'] === $z['version'];
+            $this->firmwareErgebnis($s, $name, $aktuell, $aktuell ? 'Version ' . $z['version'] . ' läuft bereits' : $text);
+        }
+
+        if ($s['aktuell'] > 0) {
+            $this->firmwareSchlangeSchreiben($s);
+            $this->SetTimerInterval('FirmwareTakt', self::FIRMWARE_TAKT);
+            return;
+        }
+
+        // fertig: Zusammenfassung, Schlange leeren, Timer aus
+        if (count($s['ergebnisse']) > 0) {
+            $erfolgreich = 0;
+            $fehler = [];
+            foreach ($s['ergebnisse'] as $e) {
+                if ($e['ok']) {
+                    $erfolgreich++;
+                } else {
+                    $fehler[] = $e['name'] . ': ' . $e['text'];
+                }
+            }
+            $text = 'Firmware-Update: ' . $erfolgreich . ' erfolgreich, ' . count($fehler) . ' Fehler';
+            if (count($fehler) > 0) {
+                $text .= ' (' . implode('; ', $fehler) . ')';
+            }
+            $this->LogMessage($text, count($fehler) > 0 ? KL_WARNING : KL_MESSAGE);
+        }
+        $this->WriteAttributeString('FirmwareSchlange', '{}');
+        $this->SetTimerInterval('FirmwareTakt', 0);
+    }
+
+    /** ?firmware=1&k=<token>: Datei zum gemeldeten Modell ausliefern (3); fehlt sie -> 404. */
+    private function firmwareAusliefern(): void
+    {
+        $modell = $this->firmwareModell();
+        if (!isset(self::FIRMWARE_PROJEKTE[$modell])) {
+            $this->hookFehler(404, 'Not Found', 'Keine Firmware für dieses Display.');
+            return;
+        }
+        $pfad = $this->firmwareOrdner() . self::FIRMWARE_PROJEKTE[$modell] . '.bin';
+        clearstatcache(true, $pfad);
+        $groesse = is_file($pfad) ? @filesize($pfad) : false;
+        if ($groesse === false) {
+            $this->SendDebug('Firmware', 'Download: ' . basename($pfad) . ' fehlt', 0);
+            $this->hookFehler(404, 'Not Found', 'Keine Firmware für ' . $modell . '.');
+            return;
+        }
+        $this->SendDebug('Firmware', 'Download ' . basename($pfad) . ' (' . $groesse . ' Byte) an '
+            . (string) ($_SERVER['REMOTE_ADDR'] ?? ''), 0);
+        header('Content-Type: application/octet-stream');
+        header('Content-Length: ' . $groesse);
+        header('Cache-Control: no-store');
+        // in Bloecken ausgeben, nicht komplett in den Speicher laden
+        readfile($pfad);
+    }
+
+    /** GET ?api=firmware (4.5): Ordner, Dateien und alle Displays dieses Moduls. */
+    private function firmwareUebersicht(): array
+    {
+        $dateien = [];
+        foreach (array_keys(self::FIRMWARE_PROJEKTE) as $modell) {
+            $d = $this->firmwareDatei($modell);
+            if ($d === null) {
+                continue;
+            }
+            $dateien[] = [
+                'datei'   => $d['datei'],
+                'modell'  => $modell,
+                'version' => $d['version'],
+                'datum'   => $d['datum'],
+                'zeit'    => $d['zeit'],
+                'groesse' => $d['groesse'],
+            ];
+        }
+        $displays = [];
+        foreach (IPS_GetInstanceListByModuleID(self::MODUL_ID) as $id) {
+            $id = (int) $id;
+            $z = $this->firmwareZustandVon($id);
+            if ($z === null) {
+                continue;
+            }
+            $displays[] = [
+                'id'         => $id,
+                'name'       => IPS_GetName($id),
+                'modell'     => $z['modell'],
+                'version'    => $z['version'],
+                'verfuegbar' => $z['verfuegbar'],
+                'online'     => $z['online'],
+                'zustand'    => $z['zustand'],
+                'prozent'    => $z['prozent'],
+                'text'       => $z['text'],
+            ];
+        }
+        return ['ordner' => $this->firmwareOrdner(), 'dateien' => $dateien, 'displays' => $displays];
+    }
+
+    /** POST ?api=firmware_hochladen (4.5): Rohdaten der .bin pruefen und unter dem Projektnamen speichern. */
+    private function firmwareHochladen(): void
+    {
+        $body = (string) file_get_contents('php://input');
+        $fehler = '';
+        $info = $this->firmwareKopf(substr($body, 0, 256), strlen($body), $fehler);
+        if ($info === null) {
+            $this->SendDebug('Firmware', 'Hochladen abgelehnt: ' . $fehler, 0);
+            $this->hookFehler(400, 'Bad Request', $fehler);
+            return;
+        }
+        $ordner = $this->firmwareOrdner();
+        if (!is_dir($ordner)) {
+            $this->hookFehler(500, 'Internal Server Error', 'Ordner ' . $ordner . ' konnte nicht angelegt werden.');
+            return;
+        }
+        // erst in eine Temp-Datei schreiben, dann umbenennen (alte Datei wird ersetzt)
+        $ziel = $ordner . $info['datei'];
+        $temp = $ziel . '.tmp';
+        if (@file_put_contents($temp, $body) !== strlen($body) || !@rename($temp, $ziel)) {
+            @unlink($temp);
+            $this->hookFehler(500, 'Internal Server Error', 'Datei ' . $info['datei'] . ' konnte nicht gespeichert werden.');
+            return;
+        }
+        $this->LogMessage('Firmware hochgeladen: ' . $info['datei'] . ' (' . $info['modell'] . ', Version '
+            . $info['version'] . ')', KL_MESSAGE);
+        $this->UpdateFormField('FirmwareInfo', 'caption', $this->firmwareInfoText());
+        $this->jsonAntwort(['ok' => true, 'datei' => $info['datei'], 'modell' => $info['modell'], 'version' => $info['version']]);
+    }
+
+    /** POST ?api=firmware_starten (4.5): {"id":12345,"erzwingen":false} bzw. {"alle":true}. */
+    private function firmwareStartenApi(string $body): array
+    {
+        $d = json_decode($body, true);
+        if (!is_array($d)) {
+            return ['ok' => false, 'text' => 'Ungültige Anfrage.'];
+        }
+        if (!empty($d['alle'])) {
+            $ok = false;
+            $text = $this->firmwareAlle($ok);
+            return ['ok' => $ok, 'text' => $text];
+        }
+        $id = is_numeric($d['id'] ?? null) ? (int) $d['id'] : 0;
+        if ($id <= 0 || !IPS_InstanceExists($id)
+            || strcasecmp((string) (IPS_GetInstance($id)['ModuleInfo']['ModuleID'] ?? ''), self::MODUL_ID) !== 0) {
+            return ['ok' => false, 'text' => 'Display nicht gefunden.'];
+        }
+        [$ok, $text] = $this->firmwareStartenFuer($id, !empty($d['erzwingen']));
+        return ['ok' => $ok, 'text' => $text];
+    }
+
     // ------------------------------------------------------------------
     // Web-Editor (WebHook /hook/p4display_<InstanzID>)
     // ------------------------------------------------------------------
@@ -3595,7 +4586,7 @@ class ESP32P4Display extends IPSModule
 
     /**
      * Wird vom WebHook-Control aufgerufen.
-     * Routing nur ueber Query-Parameter: ?kamera=..., ?cover=..., ?datei=..., ?api=..., sonst index.html.
+     * Routing nur ueber Query-Parameter: ?kamera=..., ?cover=..., ?firmware=1, ?datei=..., ?api=..., sonst index.html.
      */
     protected function ProcessHookData()
     {
@@ -3607,12 +4598,13 @@ class ESP32P4Display extends IPSModule
             return;
         }
 
-        // 2. Kamerabild/Spotify-Cover mit gueltigem Token braucht keine Anmeldung
-        //    (docs/schnittstelle-kacheln-3.md 5.2, schnittstelle-kacheln-4.md 6)
+        // 2. Kamerabild/Spotify-Cover/Firmware mit gueltigem Token braucht keine Anmeldung
+        //    (docs/schnittstelle-kacheln-3.md 5.2, schnittstelle-kacheln-4.md 6, schnittstelle-firmware-update.md 3)
         $kamera = isset($_GET['kamera']);
         $cover = !$kamera && isset($_GET['cover']);
+        $firmware = !$kamera && !$cover && isset($_GET['firmware']);
         $tokenOk = false;
-        if ($kamera || $cover) {
+        if ($kamera || $cover || $firmware) {
             $token = $_GET['k'] ?? '';
             $tokenOk = is_string($token) && $token !== '' && hash_equals($this->kameraToken(), $token);
         }
@@ -3637,6 +4629,10 @@ class ESP32P4Display extends IPSModule
         }
         if ($cover) {
             $this->coverAusliefern();
+            return;
+        }
+        if ($firmware) {
+            $this->firmwareAusliefern();
             return;
         }
         if (isset($_GET['api'])) {
@@ -3670,6 +4666,25 @@ class ESP32P4Display extends IPSModule
                         return;
                     }
                     $this->jsonAntwort($this->editorVorschau((string) file_get_contents('php://input')));
+                    return;
+                case 'firmware':
+                    $this->jsonAntwort($this->firmwareUebersicht());
+                    return;
+                case 'firmware_hochladen':
+                    if ($methode !== 'POST') {
+                        header('Allow: POST');
+                        $this->hookFehler(405, 'Method Not Allowed', 'Hochladen nur per POST.');
+                        return;
+                    }
+                    $this->firmwareHochladen();
+                    return;
+                case 'firmware_starten':
+                    if ($methode !== 'POST') {
+                        header('Allow: POST');
+                        $this->hookFehler(405, 'Method Not Allowed', 'Starten nur per POST.');
+                        return;
+                    }
+                    $this->jsonAntwort($this->firmwareStartenApi((string) file_get_contents('php://input')));
                     return;
             }
             $this->hookFehler(404, 'Not Found', 'Unbekannte Funktion.');
@@ -4221,6 +5236,22 @@ class ESP32P4Display extends IPSModule
             if ($fehler !== '') {
                 return $fehler;
             }
+            if ($typ === 'rollo') {
+                // kacheln-7 2.3: Zustand ueber den vorhandenen Mechanismus wert/<id> (Spalte "Variable"),
+                // Skript steht in optionen.rollo
+                $variable = (int) $optionen['rollo']['zustand'];
+                $skript = 0;
+            } elseif ($typ === 'heizung' || $typ === 'seite') {
+                // Variablen stehen in optionen.heizung bzw. gar keine (kacheln-7 3, 4)
+                $variable = 0;
+                $skript = 0;
+            }
+            if ($typ === 'seite' && $optionen['seite']['ziel'] >= $anzahl) {
+                // kacheln-7 4.1: ungueltige Zielseite -> 0
+                $warnungen[] = $nr . ': Zielseite fehlt (Seite ' . ($optionen['seite']['ziel'] + 1)
+                    . ' gibt es nicht), Ziel ist jetzt Seite 1.';
+                $optionen['seite']['ziel'] = 0;
+            }
 
             $farben = [];
             foreach (['farbe' => 'Die Farbe', 'farbe_aktiv' => 'Die aktive Farbe'] as $feld => $bez) {
@@ -4450,6 +5481,192 @@ class ESP32P4Display extends IPSModule
             }
             $aus['wetter'] = $wt;
         }
+
+        // rollo, heizung, seite (schnittstelle-kacheln-7.md): keine Zustaende/Trend;
+        // bei anderen Typen werden Reste aus einem Typwechsel verworfen
+        if ($typ === 'rollo' || $typ === 'heizung' || $typ === 'seite') {
+            unset($aus['zustaende'], $aus['trend']);
+            $neu = [];
+            if ($typ === 'rollo') {
+                $fehler = $this->rolloPruefen($o['rollo'] ?? [], $nr, $neu, $warnungen);
+            } elseif ($typ === 'heizung') {
+                $fehler = $this->heizungPruefen($o['heizung'] ?? [], $nr, $neu, $warnungen);
+            } else {
+                $fehler = $this->seitePruefen($o['seite'] ?? [], $nr, $neu, $warnungen);
+            }
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            $aus[$typ] = $neu;
+        }
+        return '';
+    }
+
+    /** Objekt-ID aus dem Editor pruefen (null/false = 0); null bei ungueltigem Wert. */
+    private function objektIDPruefen($w): ?int
+    {
+        if ($w === null || $w === false) {
+            $w = 0;
+        }
+        $id = $this->ganzzahl($w);
+        return $id === null || $id < 0 ? null : $id;
+    }
+
+    /** Prueft optionen.rollo = {"zustand", "ziel", "hoch", "runter", "skript"} (docs/schnittstelle-kacheln-7.md 2.1). */
+    private function rolloPruefen($r, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($r === null) {
+            $r = [];
+        }
+        if (!is_array($r) || ($r !== [] && $this->istListe($r))) {
+            return $nr . ': Die Rollo-Angaben müssen ein Objekt sein.';
+        }
+        $ids = [];
+        foreach (['zustand' => 'Die Zustand-Variable', 'ziel' => 'Die Ziel-Variable', 'skript' => 'Das Skript'] as $feld => $bez) {
+            $id = $this->objektIDPruefen($r[$feld] ?? 0);
+            if ($id === null) {
+                return $nr . ': Rollo: ' . $bez . ' muss eine Objekt-ID sein.';
+            }
+            $ids[$feld] = $id;
+        }
+        $texte = [];
+        foreach (['hoch' => self::ROLLO_HOCH, 'runter' => self::ROLLO_RUNTER] as $feld => $standard) {
+            $w = $r[$feld] ?? $standard;
+            if ($w === null) {
+                $w = $standard;
+            } elseif (is_bool($w)) {
+                $w = $w ? 'true' : 'false';
+            } elseif (is_int($w) || (is_float($w) && is_finite($w))) {
+                $w = (string) $w;
+            }
+            if (!is_string($w) || !mb_check_encoding($w, 'UTF-8') || mb_strlen($w, 'UTF-8') > self::MAX_TEXT) {
+                return $nr . ': Rollo: Der Wert für „' . $feld . '“ muss ein Text (höchstens ' . self::MAX_TEXT . ' Zeichen) sein.';
+            }
+            $w = trim($w);
+            $texte[$feld] = $w === '' ? $standard : $w;
+        }
+
+        // fehlende Objekte nur als Warnung: Display zeigt dann "–" bzw. ausgegraute Pfeile (2.1, 2.2)
+        if ($ids['zustand'] === 0) {
+            $warnungen[] = $nr . ': Rollo: keine Zustand-Variable gewählt.';
+        } elseif (!IPS_VariableExists($ids['zustand'])) {
+            $warnungen[] = $nr . ': Rollo: Die Variable #' . $ids['zustand'] . ' gibt es nicht (mehr).';
+        }
+        if ($ids['skript'] > 0) {
+            if (!IPS_ScriptExists($ids['skript'])) {
+                $warnungen[] = $nr . ': Rollo: Das Skript #' . $ids['skript'] . ' gibt es nicht (mehr).';
+            }
+        } else {
+            $ziel = $ids['ziel'] > 0 ? $ids['ziel'] : $ids['zustand'];
+            if ($ids['ziel'] > 0 && !IPS_VariableExists($ids['ziel'])) {
+                $warnungen[] = $nr . ': Rollo: Die Ziel-Variable #' . $ids['ziel'] . ' gibt es nicht (mehr).';
+            } elseif ($ziel > 0 && IPS_VariableExists($ziel)) {
+                if (!HasAction($ziel)) {
+                    $warnungen[] = $nr . ': Rollo: Die Variable #' . $ziel . ' hat keine Aktion, die Pfeile sind ausgegraut.';
+                } else {
+                    $vtyp = (int) IPS_GetVariable($ziel)['VariableType'];
+                    if ($vtyp === VARIABLETYPE_INTEGER || $vtyp === VARIABLETYPE_FLOAT) {
+                        foreach ($texte as $feld => $t) {
+                            if (!is_numeric(str_replace(',', '.', $t))) {
+                                $warnungen[] = $nr . ': Rollo: Der Wert für „' . $feld . '“ ist keine Zahl.';
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        $aus = [
+            'zustand' => $ids['zustand'],
+            'ziel'    => $ids['ziel'],
+            'hoch'    => $texte['hoch'],
+            'runter'  => $texte['runter'],
+            'skript'  => $ids['skript'],
+        ];
+        return '';
+    }
+
+    /** Prueft optionen.heizung = {"soll", "ist", "min", "max", "schritt"} (docs/schnittstelle-kacheln-7.md 3.1). */
+    private function heizungPruefen($h, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($h === null) {
+            $h = [];
+        }
+        if (!is_array($h) || ($h !== [] && $this->istListe($h))) {
+            return $nr . ': Die Heizungs-Angaben müssen ein Objekt sein.';
+        }
+        $ids = [];
+        foreach (['soll' => 'Die Soll-Variable', 'ist' => 'Die Ist-Variable'] as $feld => $bez) {
+            $id = $this->objektIDPruefen($h[$feld] ?? 0);
+            if ($id === null) {
+                return $nr . ': Heizung: ' . $bez . ' muss eine Objekt-ID sein.';
+            }
+            $ids[$feld] = $id;
+        }
+        // min/max/schritt: leer/0 = aus Profil bzw. Darstellung der Soll-Variable
+        $zahlen = [];
+        foreach (['min' => 'Min', 'max' => 'Max', 'schritt' => 'Schritt'] as $feld => $bez) {
+            $w = $h[$feld] ?? 0;
+            if ($w === null || $w === '') {
+                $w = 0;
+            }
+            if (!$this->istZahl($w) || abs((float) $w) > 1000000) {
+                return $nr . ': Heizung: ' . $bez . ' muss eine Zahl sein (leer = aus dem Profil).';
+            }
+            $zahlen[$feld] = (float) $w;
+        }
+        if ($zahlen['schritt'] < 0) {
+            return $nr . ': Heizung: Der Schritt muss größer als 0 sein (leer = aus dem Profil).';
+        }
+        if ($zahlen['min'] != 0.0 && $zahlen['max'] != 0.0 && $zahlen['min'] >= $zahlen['max']) {
+            return $nr . ': Heizung: Min muss kleiner als Max sein.';
+        }
+
+        if ($ids['soll'] === 0) {
+            $warnungen[] = $nr . ': Heizung: keine Soll-Variable gewählt.';
+        } elseif (!IPS_VariableExists($ids['soll'])) {
+            $warnungen[] = $nr . ': Heizung: Die Variable #' . $ids['soll'] . ' gibt es nicht (mehr).';
+        } elseif (!HasAction($ids['soll'])) {
+            $warnungen[] = $nr . ': Heizung: Die Soll-Variable #' . $ids['soll'] . ' hat keine Aktion, nur Anzeige.';
+        }
+        if ($ids['ist'] > 0 && !IPS_VariableExists($ids['ist'])) {
+            $warnungen[] = $nr . ': Heizung: Die Variable #' . $ids['ist'] . ' gibt es nicht (mehr).';
+        }
+        $aus = [
+            'soll'    => $ids['soll'],
+            'ist'     => $ids['ist'],
+            'min'     => $this->zahlAusgabe($zahlen['min']),
+            'max'     => $this->zahlAusgabe($zahlen['max']),
+            'schritt' => $this->zahlAusgabe($zahlen['schritt']),
+        ];
+        // Bereich nach Profil-Ergaenzung pruefen (z. B. Min 35 bei Profil-Max 30)
+        $b = $this->heizungBereich(['soll' => $ids['soll'], 'ist' => $ids['ist'], 'min' => $zahlen['min'],
+            'max' => $zahlen['max'], 'schritt' => $zahlen['schritt']]);
+        if (($zahlen['min'] != 0.0 && $b['min'] != $zahlen['min']) || ($zahlen['max'] != 0.0 && $b['max'] != $zahlen['max'])) {
+            $warnungen[] = $nr . ': Heizung: Min/Max passen nicht zum Profil der Soll-Variable, es gilt '
+                . str_replace('.', ',', (string) $this->zahlAusgabe($b['min'])) . ' bis '
+                . str_replace('.', ',', (string) $this->zahlAusgabe($b['max'])) . '.';
+        }
+        return '';
+    }
+
+    /** Prueft optionen.seite = {"ziel"} (docs/schnittstelle-kacheln-7.md 4.1); ungueltiges Ziel -> 0 (Warnung). */
+    private function seitePruefen($s, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($s === null) {
+            $s = [];
+        }
+        if (!is_array($s) || ($s !== [] && $this->istListe($s))) {
+            return $nr . ': Die Seiten-Angaben müssen ein Objekt sein.';
+        }
+        $ziel = $this->objektIDPruefen($s['ziel'] ?? 0);
+        if ($ziel === null) {
+            $warnungen[] = $nr . ': Zielseite fehlt, Ziel ist jetzt Seite 1.';
+            $ziel = 0;
+        }
+        $aus = ['ziel' => $ziel];
         return '';
     }
 
@@ -5070,8 +6287,8 @@ class ESP32P4Display extends IPSModule
             return ['ok' => false, 'fehler' => 'Die gesendeten Daten sind kein gültiges JSON.'];
         }
         $typ = is_string($k['typ'] ?? null) ? $k['typ'] : '';
-        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender', 'spotify', 'wetter'], true)) {
-            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie, kalender, spotify und wetter.'];
+        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender', 'spotify', 'wetter', 'rollo', 'heizung'], true)) {
+            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie, kalender, spotify, wetter, rollo und heizung.'];
         }
         $optionen = [];
         $warnungen = [];
@@ -5085,6 +6302,7 @@ class ESP32P4Display extends IPSModule
             'Skript'   => 0,
             'Optionen' => $optionen,
         ];
+        $konfig = null;
         try {
             if ($typ === 'energie') {
                 $en = $optionen['energie'] ?? [];
@@ -5109,6 +6327,24 @@ class ESP32P4Display extends IPSModule
                     return ['ok' => false, 'fehler' => 'Das Modul „Wetter (Open-Meteo)“ ist nicht installiert.'];
                 }
                 $paket = $this->wetterPaket($optionen);
+            } elseif ($typ === 'rollo') {
+                // wie wert/<id> bei "anzeige": formatierter Zustand in "t" (kacheln-7 2.3); dazu config-Feld rollo
+                $r = $this->rolloOptionen($optionen);
+                if ($r['zustand'] <= 0 || !IPS_VariableExists($r['zustand'])) {
+                    return ['ok' => false, 'fehler' => 'Keine Zustand-Variable gewählt.'];
+                }
+                $paket = ['t' => $this->formatiert($r['zustand'])];
+                $konfig = ['steuerbar' => $this->rolloSteuerbar($r)];
+            } elseif ($typ === 'heizung') {
+                // wie heizung/<id> {soll, st, it} (kacheln-7 3.3); dazu config-Feld heizung (3.2)
+                $h = $this->heizungOptionen($optionen);
+                $paket = $this->heizungPaket($optionen);
+                if (count($paket) === 0) {
+                    return ['ok' => false, 'fehler' => 'Keine Soll- oder Ist-Variable gewählt.'];
+                }
+                $konfig = $this->heizungBereich($h);
+                $konfig['steuerbar'] = $this->heizungSteuerbar($h);
+                $konfig['ist'] = $h['ist'] > 0 && IPS_VariableExists($h['ist']);
             } else {
                 $paket = $this->kalenderPaket($optionen);
             }
@@ -5116,6 +6352,10 @@ class ESP32P4Display extends IPSModule
             return ['ok' => false, 'fehler' => 'Berechnung fehlgeschlagen: ' . $e->getMessage()];
         }
         $antwort = ['ok' => true, 'paket' => $paket];
+        if ($konfig !== null) {
+            // rollo/heizung: Felder wie in <topic>/config (Bereich des Drehreglers, steuerbar)
+            $antwort['konfig'] = $konfig;
+        }
         if (count($warnungen) > 0) {
             $antwort['warnungen'] = $warnungen;
         }
@@ -5251,6 +6491,7 @@ class ESP32P4Display extends IPSModule
             'suffix' => $suffix,
             'icon'   => trim($icon),
             'assoz'  => $assoz,
+            'darst'  => $d['art'],
         ];
     }
 
@@ -5261,7 +6502,8 @@ class ESP32P4Display extends IPSModule
      */
     private function darstellung(int $vid, array $v): array
     {
-        $erg = ['icon' => '', 'suffix' => '', 'min' => null, 'max' => null, 'optionen' => false, 'profil' => ''];
+        $erg = ['icon' => '', 'suffix' => '', 'min' => null, 'max' => null, 'schritt' => null, 'optionen' => false,
+            'profil' => '', 'art' => ''];
         $quellen = [];
         if (function_exists('IPS_GetVariablePresentation')) {
             try {
@@ -5299,6 +6541,16 @@ class ESP32P4Display extends IPSModule
             }
             if (isset($p['PROFILE']) && is_string($p['PROFILE'])) {
                 $erg['profil'] = $p['PROFILE'];
+            }
+            foreach (['STEP_SIZE', 'STEPSIZE'] as $feld) {
+                if (isset($p[$feld]) && is_numeric($p[$feld])) {
+                    $erg['schritt'] = (float) $p[$feld];
+                    break;
+                }
+            }
+            // Art der Darstellung (GUID), z. B. Rollladen (kacheln-7 5)
+            if (isset($p['PRESENTATION']) && is_string($p['PRESENTATION'])) {
+                $erg['art'] = $p['PRESENTATION'];
             }
             break;   // erste vorhandene Darstellung gewinnt
         }
@@ -5339,7 +6591,7 @@ class ESP32P4Display extends IPSModule
     /**
      * Art einer Variable fuer Filter und Vorbelegung im Editor. Regeln, erste passende gewinnt:
      *  1. String                                                         -> text
-     *  2. Profil ~ShutterPosition / ~Shutter* oder Profilname mit "rollo"/"jalousie" -> rollo
+     *  2. Profil ~ShutterPosition / ~Shutter*, Profilname mit "rollo"/"jalousie" oder Darstellung "Rollladen" -> rollo
      *  3. Profil ~Temperature* oder Suffix mit "°C"                      -> heizung mit Aktion, sonst wert
      *  4. Bool ohne Aktion                                               -> status
      *  5. Bool mit Aktion: Name/Pfad/Profil/Icon enthaelt licht, lampe, leuchte, beleuchtung,
@@ -5359,6 +6611,12 @@ class ESP32P4Display extends IPSModule
             return 'text';
         }
         if (strpos($profil, '~shutter') === 0 || strpos($profil, 'rollo') !== false || strpos($profil, 'jalousie') !== false) {
+            return 'rollo';
+        }
+        // Symcon-8-Darstellung "Rollladen" (Konstante nur in neueren Versionen vorhanden)
+        $darst = (string) ($info['darst'] ?? '');
+        if ($darst !== '' && defined('VARIABLE_PRESENTATION_SHUTTER')
+            && strcasecmp($darst, (string) constant('VARIABLE_PRESENTATION_SHUTTER')) === 0) {
             return 'rollo';
         }
         if (strpos($profil, '~temperature') === 0 || strpos($suffix, '°c') !== false) {
@@ -5394,7 +6652,7 @@ class ESP32P4Display extends IPSModule
             'schalter' => 'power-off',
             'status'   => 'circle-info',
             'dimmer'   => 'sliders',
-            'rollo'    => 'window-maximize',
+            'rollo'    => 'bars-staggered',
             'heizung'  => 'temperature-half',
             'wert'     => 'gauge',
             'auswahl'  => 'list',

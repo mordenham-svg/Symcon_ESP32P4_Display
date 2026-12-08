@@ -10,8 +10,12 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
         ?api=verlauf&id=…&stunden=1|6|24|168   erzeugte Trendkurve (48 Punkte 0–1000)
         ?api=vorschau     POST, eine Kachel (energie/balken/linie/kalender/spotify/wetter) -> Beispielpaket wie fuers Display
+                          (rollo/heizung/seite: Vorschau aus den Variablenwerten von bibliothek/werte, schnittstelle-kacheln-7.md)
         ?kamera=<index>&b=..&h=..   Kamerabild der Kachel <index> (0-basiert) als festes Test-JPEG
         ?cover=<index>&b=..&h=..    Spotify-Cover der Kachel <index> (0-basiert) als festes Test-JPEG
+        ?api=firmware               Firmware-Dateien (Temp-Ordner) und zwei Beispiel-Displays (lcd5, lcd4b)
+        ?api=firmware_hochladen     POST, rohe .bin im Body, Kopf wird geprueft, Ablage im Temp-Ordner
+        ?api=firmware_starten       POST {"id":..,"erzwingen":bool} bzw. {"alle":true}, simulierter Fortschritt
 
 Aufruf:  python firmware/werkzeuge/editor_testserver.py [port] [--passwort PW]
                 [--typ lcd5|lcd4b|lcd7|lcd8|lcd10] [--quer | --hoch]
@@ -32,7 +36,9 @@ import math
 import os
 import random
 import re
+import struct
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timedelta
@@ -54,9 +60,10 @@ CONTENT_TYPES = {
     ".png": "image/png",
 }
 TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "linie", "kalender", "kamera",
-         "spotify", "spotify_fav", "werte", "wetter"}
+         "spotify", "spotify_fav", "werte", "wetter", "rollo", "heizung", "seite"}
 OHNE_VARIABLE = {"frei", "energie", "balken", "linie", "kalender", "kamera", "taster",
-                 "spotify", "spotify_fav", "werte", "wetter"}   # Variable nicht noetig
+                 "spotify", "spotify_fav", "werte", "wetter",
+                 "rollo", "heizung", "seite"}   # Variable nicht noetig (rollo/heizung: Variablen in optionen)
 ZUSTAND_OPS = {"=", "!=", "<", "<=", ">", ">=", "*"}
 TREND_STUNDEN = {0, 1, 6, 24, 168}
 # Instanzen des Moduls „Kalender“ (schnittstelle-kacheln-2.md 3.1)
@@ -278,8 +285,8 @@ HAUS = [
     ]),
     ("Erdgeschoss", "Wohnzimmer", [
         L("Deckenlicht"), D("Stehlampe", 45), D("Leselampe", 0), ("dimmer", "LED-Streifen", "~Intensity.100", 30, "lightbulb", {}),
-        R("Rollladen Terrasse", 0), R("Rollladen Fenster", 60), FENSTER("Terrassentür", sym="door-open"), FENSTER(),
-        *heizraum(21.5, 21.3, 46, 35), STECKDOSE("Fernseher", True, "tv"), LEISTUNG("Leistung Medienecke", 142, "tv"),
+        R("Rollladen Terrasse", 45), R("Rollladen Fenster", 60), FENSTER("Terrassentür", sym="door-open"), FENSTER(),
+        *heizraum(21.5, 20.8, 46, 35), STECKDOSE("Fernseher", True, "tv"), LEISTUNG("Leistung Medienecke", 142, "tv"),
         ("auswahl", "Lichtszene", "Licht.Szene", 2, "wand-magic-sparkles", {"min": 0, "max": 3}),
         ("wert", "CO2", "CO2.ppm", 780.0, "wind", {}),
     ]),
@@ -618,9 +625,30 @@ def wetter_seite(seite, pos):
     return kacheln
 
 
+# schnittstelle-kacheln-7.md: Rollo, Heizung, Gehe zu Seite
+def rollo_kachel(seite, x, y, raum, name, text="Rollladen", b=1, h=1):
+    """Rollo (2.1): Zustand = Rollladen-Variable, Steuerung ueber dieselbe Variable (ziel 0), hoch 0 / runter 100;
+    variable = zustand (wie Modul gespiegelt)."""
+    vid = finde(raum, name)["id"]
+    return freie_kachel(seite, x, y, "rollo", text, b=b, h=h, symbol="bars-staggered", variable=vid, optionen={"rollo": {
+        "zustand": vid, "ziel": 0, "hoch": "0", "runter": "100", "skript": 0}})
+
+
+def heizung_kachel(seite, x, y, raum, text="Heizung", b=1, h=1):
+    """Heizung (3.1): Soll/Ist des Raums, Bereich 5-30 in 0,5er-Schritten."""
+    return freie_kachel(seite, x, y, "heizung", text, b=b, h=h, optionen={"heizung": {
+        "soll": finde(raum, "Solltemperatur")["id"], "ist": finde(raum, "Temperatur")["id"],
+        "min": 5, "max": 30, "schritt": 0.5}})
+
+
+def seite_kachel(seite, x, y, ziel, text="", symbol="arrow-right"):
+    """Gehe zu Seite (4.1): Text leer = Name der Zielseite."""
+    return freie_kachel(seite, x, y, "seite", text, symbol=symbol, optionen={"seite": {"ziel": ziel}})
+
+
 LAYOUT = {
     "seiten": [
-        {"name": "Start", "spalten": 2, "zeilen": 4},
+        {"name": "Start", "spalten": 2, "zeilen": 5},
         {"name": "Licht", "spalten": 3, "zeilen": 4},
         {"name": "Energie", "spalten": 2, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 2, "zeilen": 5},
@@ -630,12 +658,14 @@ LAYOUT = {
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
-        kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse", "dimmer", text="Rollladen"),
-        kachel(0, 0, 1, "Wohnzimmer", "Solltemperatur", "dimmer", text="Heizung"),
+        rollo_kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse"),
+        heizung_kachel(0, 0, 1, "Wohnzimmer"),
         kachel(0, 1, 1, "Garten", "Außentemperatur", "anzeige", text="Außen"),
         kachel(0, 0, 2, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
         kachel(0, 1, 2, "Szenen", "Alles aus", "taster", farbe=0x5a2a2a),
         werte_kachel(0, 0, 3),
+        seite_kachel(0, 0, 4, 1),
+        seite_kachel(0, 1, 4, 6, text="Wetter", symbol="cloud-sun"),
         kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
         kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
         kachel(1, 2, 0, "Flur", "Deckenlicht", "schalter", text="Flur"),
@@ -654,7 +684,7 @@ LAYOUT = {
 # Beispiel-Layout fuer das quadratische 4-Zoll-Display (720 x 720)
 LAYOUT_LCD4B = {
     "seiten": [
-        {"name": "Start", "spalten": 3, "zeilen": 3},
+        {"name": "Start", "spalten": 3, "zeilen": 4},
         {"name": "Licht", "spalten": 2, "zeilen": 2},
         {"name": "Energie", "spalten": 4, "zeilen": 4},
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 4},
@@ -664,9 +694,10 @@ LAYOUT_LCD4B = {
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
-        kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse", "dimmer", text="Rollladen"),
-        kachel(0, 2, 0, "Wohnzimmer", "Solltemperatur", "dimmer", text="Heizung"),
+        rollo_kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse"),
+        heizung_kachel(0, 2, 0, "Wohnzimmer"),
         kachel(0, 0, 1, "Garten", "Außentemperatur", "anzeige", b=2, text="Außen"),
+        seite_kachel(0, 0, 3, 1),
         kachel(0, 2, 1, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
         kachel(0, 0, 2, "Szenen", "Alles aus", "taster", farbe=0x5a2a2a),
         werte_kachel(0, 1, 2),
@@ -701,8 +732,8 @@ LAYOUT_QUER = {
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
-        kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse", "dimmer", text="Rollladen"),
-        kachel(0, 2, 0, "Wohnzimmer", "Solltemperatur", "dimmer", text="Heizung"),
+        rollo_kachel(0, 1, 0, "Wohnzimmer", "Rollladen Terrasse"),
+        heizung_kachel(0, 2, 0, "Wohnzimmer"),
         kachel(0, 3, 0, "Garten", "Außentemperatur", "anzeige", h=2, text="Außen"),
         kachel(0, 0, 1, "Energie", "PV-Erzeugung", "anzeige", b=2, text="PV-Anlage", farbe=0x2a3a2a),
         kachel(0, 2, 1, "Flur", "Haustür", "anzeige", symbol_aktiv="door-open", symbol="door-closed"),
@@ -711,6 +742,8 @@ LAYOUT_QUER = {
         kachel(0, 2, 2, "Szenen", "Kino", "taster"),
         kachel(0, 3, 2, "Garten", "Gartenbeleuchtung", "schalter", text="Garten", farbe_aktiv=0x4caf50),
         werte_kachel(0, 0, 3),
+        seite_kachel(0, 2, 3, 1),
+        seite_kachel(0, 3, 3, 6, text="Wetter", symbol="cloud-sun"),
         kachel(1, 0, 0, "Küche", "Deckenlicht", "schalter", text="Küche"),
         kachel(1, 1, 0, "Esszimmer", "Pendelleuchte", "dimmer", text="Esstisch"),
         kachel(1, 2, 0, "Flur", "Deckenlicht", "schalter", text="Flur"),
@@ -775,7 +808,7 @@ def ist_zahl(v):
     return (isinstance(v, (int, float))) and not isinstance(v, bool)
 
 
-def optionen_pruefen(i, opt, typ, warnungen):
+def optionen_pruefen(i, opt, typ, warnungen, seiten_anzahl=1):
     """Feld optionen einer Kachel (schnittstelle-kacheln-2.md 2 und 3.4) -> (optionen, None) oder (None, Fehler)."""
     if opt is None:
         opt = {}
@@ -928,6 +961,87 @@ def optionen_pruefen(i, opt, typ, warnungen):
         opt = {**opt, "wetter": {"instanz": inst, "tage": tage}}
     elif "wetter" in opt:
         opt = {k: v for k, v in opt.items() if k != "wetter"}   # wie Modul: Reste nach Typwechsel verwerfen
+    opt, fehler = kacheln7_pruefen(i, opt, typ, warnungen, seiten_anzahl)
+    if fehler:
+        return None, fehler
+    return opt, None
+
+
+def variable_warnen(i, wort, v, warnungen):
+    """Warnung, wenn eine Objekt-ID > 0 nicht in der Bibliothek ist; gibt das Objekt zurueck."""
+    if v > 0 and v not in NACH_ID:
+        warnungen.append(f"Kachel {i}: {wort} #{v} fehlt")
+        return None
+    return NACH_ID.get(v)
+
+
+def kacheln7_pruefen(i, opt, typ, warnungen, seiten_anzahl):
+    """rollo / heizung / seite (schnittstelle-kacheln-7.md 2.1, 3.1, 4.1); Zustaende/Trend werden verworfen."""
+    for name in ("rollo", "heizung", "seite"):
+        if typ != name and name in opt:
+            opt = {k: v for k, v in opt.items() if k != name}   # wie Modul: Reste nach Typwechsel verwerfen
+    if typ not in ("rollo", "heizung", "seite"):
+        return opt, None
+    opt = {k: v for k, v in opt.items() if k not in ("zustaende", "trend")}
+    roh = opt.get(typ) or {}
+    if not isinstance(roh, dict):
+        return None, f"Kachel {i}: „{typ}“ muss ein Objekt sein"
+    if typ == "rollo":
+        n = {}
+        for feld in ("zustand", "ziel", "skript"):
+            v = roh.get(feld, 0)
+            if not ist_int(v) or v < 0:
+                return None, f"Kachel {i}: Rollo: „{feld}“ muss eine Objekt-ID ≥ 0 sein"
+            n[feld] = v
+        for feld, std in (("hoch", "0"), ("runter", "100")):
+            v = roh.get(feld, std)
+            if not isinstance(v, str) or len(v) > 47:
+                return None, f"Kachel {i}: Rollo: „{feld}“ muss Text mit höchstens 47 Zeichen sein"
+            n[feld] = v
+        zustand = variable_warnen(i, "Zustand-Variable", n["zustand"], warnungen)
+        if n["zustand"] == 0:
+            warnungen.append(f"Kachel {i}: Rollo ohne Zustand-Variable (Anzeige „–“)")
+        skript = variable_warnen(i, "Skript", n["skript"], warnungen)
+        if n["skript"] > 0:
+            steuerbar = skript is not None
+        else:
+            ziel = variable_warnen(i, "Ziel-Variable", n["ziel"], warnungen) if n["ziel"] > 0 else zustand
+            steuerbar = bool(ziel and ziel["aktion"])
+        if not steuerbar:
+            warnungen.append(f"Kachel {i}: Rollo nicht steuerbar (keine Variable mit Aktion, kein Skript) – Pfeile ausgegraut")
+        opt["rollo"] = n
+    elif typ == "heizung":
+        n = {}
+        for feld in ("soll", "ist"):
+            v = roh.get(feld, 0)
+            if not ist_int(v) or v < 0:
+                return None, f"Kachel {i}: Heizung: „{feld}“ muss eine Objekt-ID ≥ 0 sein"
+            n[feld] = v
+        for feld in ("min", "max", "schritt"):
+            v = roh.get(feld, 0)
+            if not ist_zahl(v):
+                return None, f"Kachel {i}: Heizung: „{feld}“ muss eine Zahl sein"
+            n[feld] = v
+        if n["schritt"] < 0:
+            return None, f"Kachel {i}: Heizung: Schritt muss ≥ 0 sein"
+        if n["min"] and n["max"] and n["max"] <= n["min"]:
+            return None, f"Kachel {i}: Heizung: Max muss größer als Min sein"
+        soll = variable_warnen(i, "Soll-Variable", n["soll"], warnungen)
+        variable_warnen(i, "Ist-Variable", n["ist"], warnungen)
+        if n["soll"] == 0:
+            warnungen.append(f"Kachel {i}: Heizung ohne Soll-Variable (Anzeige „–“, nicht bedienbar)")
+        elif soll and not soll["aktion"]:
+            warnungen.append(f"Kachel {i}: Soll-Variable #{n['soll']} hat keine Aktion – nicht bedienbar")
+        elif soll and soll["vtyp"] != 2:
+            warnungen.append(f"Kachel {i}: Soll-Variable #{n['soll']} ist keine Float-Variable")
+        opt["heizung"] = n
+    else:
+        z = roh.get("ziel", 0)
+        if not ist_int(z) or z < 0:
+            return None, f"Kachel {i}: Seite: „ziel“ muss ein Seitenindex ≥ 0 sein"
+        if z >= seiten_anzahl:
+            warnungen.append(f"Kachel {i}: Zielseite fehlt")
+        opt["seite"] = {"ziel": z}
     return opt, None
 
 
@@ -1018,10 +1132,12 @@ def pruefen_intern(daten, warnungen):
             if not ist_zahl(v):
                 return None, f"Kachel {i}: „{feld}“ muss eine Zahl sein"
             n[feld] = v
-        opt, fehler = optionen_pruefen(i, k.get("optionen"), typ, warnungen)
+        opt, fehler = optionen_pruefen(i, k.get("optionen"), typ, warnungen, len(neue_seiten))
         if fehler:
             return None, fehler
         n["optionen"] = opt
+        if typ == "rollo":
+            n["variable"] = opt["rollo"]["zustand"]   # wie Modul: Zustand auch als Kachel-Variable (Wert wie bei anzeige)
         name = f"Kachel {i}" + (f" („{n['text']}“)" if n["text"] else "")
         for feld, wort in (("variable", "Variable"), ("skript", "Skript")):
             if n[feld] > 0 and n[feld] not in NACH_ID:
@@ -1279,7 +1395,46 @@ def vorschau(k):
         return spotify_paket(opt.get("spotify") or {})
     if typ == "wetter":
         return wetter_paket(opt.get("wetter") or {})
+    if typ in ("rollo", "heizung"):
+        return kacheln7_vorschau(typ, opt.get(typ) or {})
     return None, f"Keine Vorschau für Typ „{typ}“"
+
+
+def kacheln7_vorschau(typ, o):
+    """Wie Modul (schnittstelle-kacheln-7.md): ({"paket", "konfig"}, None) oder (None, Fehler).
+    rollo: paket {t}, konfig {steuerbar}; heizung: paket {soll, st, it}, konfig {min, max, schritt, steuerbar, ist}."""
+    if not isinstance(o, dict):
+        return None, f"„{typ}“ muss ein Objekt sein"
+    var = lambda v: NACH_ID.get(v) if ist_int(v) and v > 0 and NACH_ID.get(v, {}).get("objekt") == "variable" else None
+    if typ == "rollo":
+        z = var(o.get("zustand", 0))
+        if not z:
+            return None, "Keine Zustand-Variable gewählt."
+        skript = o.get("skript", 0)
+        if ist_int(skript) and skript > 0:
+            steuerbar = skript in NACH_ID
+        else:
+            ziel = var(o.get("ziel", 0)) if o.get("ziel", 0) else z
+            steuerbar = bool(ziel and ziel["aktion"])
+        return {"paket": {"t": wert_daten(z)["wert"]}, "konfig": {"steuerbar": steuerbar}}, None
+    soll, ist = var(o.get("soll", 0)), var(o.get("ist", 0))
+    if not soll and not ist:
+        return None, "Keine Soll- oder Ist-Variable gewählt."
+    def wahl(feld, profil, std):
+        v = o.get(feld, 0)
+        return v if ist_zahl(v) and v else (profil if profil else std)
+    pmin, pmax = (soll["min"], soll["max"]) if soll and soll["max"] > soll["min"] else (0, 0)
+    mn, mx = wahl("min", pmin, 5), wahl("max", pmax, 30)
+    if mx <= mn:
+        mx = mn + 1
+    paket = {}
+    if soll:
+        w = wert_daten(soll)
+        paket.update(soll=float(w["zahl"]), st=w["wert"])
+    if ist:
+        paket["it"] = wert_daten(ist)["wert"]
+    return {"paket": paket, "konfig": {"min": mn, "max": mx, "schritt": wahl("schritt", 0, 0.5),
+                                       "steuerbar": bool(soll and soll["aktion"]), "ist": bool(ist)}}, None
 
 
 def wmo(code, tag=True):
@@ -1352,6 +1507,143 @@ def spotify_paket(sp):
     return {"v": 1, "s": "play", "t": t, "a": a, "al": al, "len": laenge, "pos": jetzt % 120, "ts": jetzt,
             "vol": 40, "vol_ok": 1, "sh": 0, "rp": 1, "like": 1, "dev": "Küche",
             "c": "%08x" % ((jetzt // 120) % 0xFFFFFFFF), "dis": [], "err": ""}, None
+
+
+# ---------------------------------------------------------------------------
+# Firmware-Update (schnittstelle-firmware-update.md 1, 4.5, 5): Dateien in einem Temp-Ordner,
+# zwei Beispiel-Displays, simulierter Fortschritt statt MQTT
+# ---------------------------------------------------------------------------
+
+FW_PROJEKTE = {"wanddisplay": "lcd5", "wanddisplay-4b": "lcd4b", "wanddisplay-7": "lcd7",
+               "wanddisplay-8": "lcd8", "wanddisplay-10": "lcd10"}
+FW_MIN, FW_MAX = 64 * 1024, 8 * 1024 * 1024
+FW_ORDNER = os.path.join(tempfile.gettempdir(), "wanddisplay-firmware-test")
+FW_SPERRE = threading.RLock()
+FW_DISPLAYS = [
+    {"id": INSTANZ["id"], "name": INSTANZ["name"], "modell": "lcd5", "version": "1.3.0-4-g1a2b3c4", "online": True,
+     "zustand": "", "prozent": 0, "text": ""},
+    {"id": 12346, "name": "Wanddisplay Küche", "modell": "lcd4b", "version": "1.3.0-4-g1a2b3c4", "online": True,
+     "zustand": "", "prozent": 0, "text": ""},
+]
+FW_SCHLANGE = []        # IDs für „Alle aktualisieren“ (nacheinander)
+FW_LAEUFT = [False]     # Schlangen-Thread aktiv
+
+
+def fw_text(roh):
+    return roh.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+def fw_kopf(daten):
+    """Kopf der .bin prüfen (Abschnitt 1) -> (info, fehler)."""
+    if len(daten) < FW_MIN:
+        return None, f"Datei zu klein ({len(daten)} Bytes, mindestens 64 KB)"
+    if len(daten) > FW_MAX:
+        return None, "Datei zu groß (höchstens 8 MB)"
+    if daten[0] != 0xE9:
+        return None, "Keine ESP32-Firmware (Byte 0 ist nicht 0xE9)"
+    if struct.unpack_from("<I", daten, 32)[0] != 0xABCD5432:
+        return None, "Keine App-Beschreibung in der Datei (Magic falsch)"
+    projekt = fw_text(daten[80:112])
+    if projekt not in FW_PROJEKTE:
+        return None, f"Unbekannter Projektname „{projekt}“ – keine Wanddisplay-Firmware"
+    return {"datei": projekt + ".bin", "modell": FW_PROJEKTE[projekt], "version": fw_text(daten[48:80]),
+            "zeit": fw_text(daten[112:128]), "datum": fw_text(daten[128:144]), "idf": fw_text(daten[144:176]),
+            "groesse": len(daten)}, None
+
+
+def fw_dateien():
+    liste = []
+    if not os.path.isdir(FW_ORDNER):
+        return liste
+    for projekt, modell in FW_PROJEKTE.items():
+        pfad = os.path.join(FW_ORDNER, projekt + ".bin")
+        if not os.path.isfile(pfad):
+            continue
+        with open(pfad, "rb") as f:
+            info, fehler = fw_kopf(f.read())
+        if info and info["modell"] == modell:
+            liste.append({k: info[k] for k in ("datei", "modell", "version", "datum", "zeit", "groesse")})
+    return liste
+
+
+def fw_verfuegbar(modell):
+    return next((d for d in fw_dateien() if d["modell"] == modell), None)
+
+
+def fw_status(d, zustand, prozent, text):
+    with FW_SPERRE:
+        d.update({"zustand": zustand, "prozent": prozent, "text": text})
+    print(f"     update/status {d['name']}: {zustand} {prozent} % {text}", flush=True)
+
+
+def fw_simulieren(d, datei):
+    """Ablauf wie die Firmware: start, laedt (alle 10 %), fertig, Neustart, hallo mit neuer Version."""
+    fw_status(d, "start", 0, "Update wird gestartet …")
+    time.sleep(0.8)
+    for p in range(10, 101, 10):
+        fw_status(d, "laedt", p, "Firmware wird geladen …")
+        time.sleep(0.6)
+    fw_status(d, "fertig", 100, "Update erfolgreich, Neustart …")
+    with FW_SPERRE:
+        d["online"] = False
+    time.sleep(2.5)
+    with FW_SPERRE:
+        d["online"] = True
+        d["version"] = datei["version"]
+        d["text"] = f"Version {datei['version']} installiert"
+
+
+def fw_auftrag(d, erzwingen):
+    """Wie P4D_FirmwareAktualisieren -> (ok, text); startet bei Erfolg den simulierten Ablauf."""
+    with FW_SPERRE:
+        if not d["online"]:
+            return False, "Display offline"
+        if d["zustand"] in ("start", "laedt"):
+            return False, "Update läuft bereits"
+        datei = fw_verfuegbar(d["modell"])
+        if not datei:
+            return False, f"Keine Firmware für {d['modell']} im Ordner {FW_ORDNER}"
+        if datei["version"] == d["version"] and not erzwingen:
+            return False, f"Version {d['version']} läuft bereits"
+        d.update({"zustand": "start", "prozent": 0, "text": "Auftrag gesendet"})
+    t = threading.Thread(target=fw_simulieren, args=(d, datei), daemon=True)
+    t.start()
+    return True, f"Update für {d['name']} auf {datei['version']} gestartet"
+
+
+def fw_schlange_abarbeiten():
+    while True:
+        with FW_SPERRE:
+            if not FW_SCHLANGE:
+                FW_LAEUFT[0] = False
+                return
+            did = FW_SCHLANGE.pop(0)
+        d = next((x for x in FW_DISPLAYS if x["id"] == did), None)
+        if not d:
+            continue
+        ok, text = fw_auftrag(d, False)
+        print(f"     Warteschlange {d['name']}: {text}", flush=True)
+        while ok:
+            time.sleep(0.5)
+            with FW_SPERRE:
+                if d["zustand"] == "fehler" or (d["online"] and d["zustand"] == "fertig"
+                                                and d["text"].startswith("Version ")):
+                    break
+
+
+def fw_alle():
+    with FW_SPERRE:
+        ids = []
+        for d in FW_DISPLAYS:
+            datei = fw_verfuegbar(d["modell"])
+            if d["online"] and datei and datei["version"] != d["version"] and d["id"] not in FW_SCHLANGE:
+                ids.append(d["id"])
+        FW_SCHLANGE.extend(ids)
+        n = len(FW_SCHLANGE)
+        if n and not FW_LAEUFT[0]:
+            FW_LAEUFT[0] = True
+            threading.Thread(target=fw_schlange_abarbeiten, daemon=True).start()
+    return n > 0, f"{n} Display{'s' if n != 1 else ''} in der Warteschlange"
 
 
 # ---------------------------------------------------------------------------
@@ -1448,7 +1740,28 @@ class Handler(BaseHTTPRequestHandler):
                 paket, fehler = vorschau(daten)
             if fehler:
                 return self.senden(200, {"ok": False, "fehler": fehler})
+            if isinstance(daten, dict) and daten.get("typ") in ("rollo", "heizung"):
+                return self.senden(200, {"ok": True, **paket})   # paket + konfig (kacheln-7)
             return self.senden(200, {"ok": True, "paket": paket})
+        if api == "firmware_hochladen":
+            if methode != "POST":
+                return self.fehler(405, "firmware_hochladen nur per POST")
+            return self.firmware_hochladen()
+        if api == "firmware_starten":
+            if methode != "POST":
+                return self.fehler(405, "firmware_starten nur per POST")
+            daten, fehler = self.json_lesen()
+            if fehler or not isinstance(daten, dict):
+                return self.senden(400, {"ok": False, "fehler": fehler or "JSON-Objekt erwartet"})
+            if daten.get("alle") is True:
+                ok, text = fw_alle()
+            else:
+                d = next((x for x in FW_DISPLAYS if ist_int(daten.get("id")) and x["id"] == daten["id"]), None)
+                if not d:
+                    return self.senden(400, {"ok": False, "fehler": "Unbekannte Display-Instanz"})
+                ok, text = fw_auftrag(d, daten.get("erzwingen") is True)
+            print(f"     firmware_starten: {text}", flush=True)
+            return self.senden(200, {"ok": ok, "text": text})
         if methode != "GET":
             return self.fehler(405, "Methode nicht erlaubt")
         if api == "laden":
@@ -1492,7 +1805,37 @@ class Handler(BaseHTTPRequestHandler):
                 schwanken(OBJEKTE, ZUFALL)
                 werte = {str(i): wert_daten(NACH_ID[i]) for i in ids if i in NACH_ID}
             return self.senden(200, {"werte": werte})
+        if api == "firmware":
+            with FW_SPERRE:
+                antwort = {"ordner": FW_ORDNER, "dateien": fw_dateien(),
+                           "displays": [dict(d) for d in FW_DISPLAYS]}
+            return self.senden(200, antwort)
         return self.fehler(400, f"Unbekannte API „{api}“")
+
+    def firmware_hochladen(self):
+        """POST ?api=firmware_hochladen: rohe .bin im Body (schnittstelle-firmware-update.md 4.5)."""
+        try:
+            laenge = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            laenge = 0
+        if laenge <= 0:
+            return self.fehler(400, "Keine Datei empfangen")
+        if laenge > FW_MAX:
+            return self.fehler(400, "Datei zu groß (höchstens 8 MB)")
+        daten = self.rfile.read(laenge)
+        info, fehler = fw_kopf(daten)
+        if fehler:
+            print(f"     firmware_hochladen abgelehnt: {fehler}", flush=True)
+            return self.fehler(400, fehler)
+        os.makedirs(FW_ORDNER, exist_ok=True)
+        ziel = os.path.join(FW_ORDNER, info["datei"])
+        tmp = ziel + ".tmp"
+        with FW_SPERRE:
+            with open(tmp, "wb") as f:
+                f.write(daten)
+            os.replace(tmp, ziel)
+        print(f"     Firmware gespeichert: {ziel} ({info['modell']}, {info['version']}, {len(daten)} B)", flush=True)
+        self.senden(200, {"ok": True, "datei": info["datei"], "modell": info["modell"], "version": info["version"]})
 
     def kamera_senden(self, q):
         """?kamera=<KachelIndex, 0-basiert>&b=&h= (schnittstelle-kacheln-3.md 5.2): festes Test-JPEG."""
@@ -1598,6 +1941,7 @@ def main():
     print(f"{len(OBJEKTE)} Objekte, Dateien aus {EDITOR}", flush=True)
     print(f"Displaytyp {DISPLAY['typ']}: {DISPLAY['breite']} x {DISPLAY['hoehe']} {DISPLAY['ausrichtung']} "
           f"({DISPLAY['name']})", flush=True)
+    print(f"Firmware-Ordner (Test): {FW_ORDNER}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

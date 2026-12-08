@@ -36,6 +36,9 @@ void ui_werte_setzen(int id, const cJSON *paket);
 /* Wetter-Kachel: Paket aus <topic>/wetter/<id> (docs/schnittstelle-kacheln-6.md 2);
  * wird wie bei werte auch ohne passende Kachel gemerkt */
 void ui_wetter_setzen(int id, const cJSON *paket);
+/* Heizungs-Kachel: Paket {"soll", "st", "it"} aus <topic>/heizung/<id>
+ * (docs/schnittstelle-kacheln-7.md 3.3); wird wie bei werte auch ohne passende Kachel gemerkt */
+void ui_heizung_setzen(int id, const cJSON *paket);
 
 /* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung), Uhrzeit und Datum, 2x pro Sekunde */
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);

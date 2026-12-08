@@ -301,6 +301,24 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv-wetter-zeile .dv-wetter-sym { width: 1.5em; text-align: center; font-size: 1.15em; }
 .dv-wetter-zeile .dv-wetter-regen { flex: 1 1 auto; min-width: 0; overflow: hidden; }
 .dv-wetter-mm { flex: none; }
+/* rollo (schnittstelle-kacheln-7.md 2.4): Text/Zustand, Tasten nebeneinander bzw. rechts/unten übereinander */
+.dv-ro { position: absolute; inset: 0; padding: 12px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; line-height: 1.219; }
+.dv-ro.quer { flex-direction: row; gap: 12px; }
+.dv-ro-oben, .dv-ro-links { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; overflow: hidden; }
+.dv-ro-text { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.8; }
+.dv-ro-zustand { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dv-ro-tasten { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.dv-ro-tasten.neben { flex-direction: row; }
+.dv-ro-taste { flex: none; display: flex; align-items: center; justify-content: center; border-radius: 16px;
+  background: rgba(255, 255, 255, 0.12); font-family: "P4Symbol", sans-serif; line-height: 1; }
+.dv-ro-taste.aus { opacity: 0.3; }
+/* heizung (3.4): 270°-Bogen, Mitte Soll, darunter Ist */
+.dv-hz { position: absolute; inset: 0; overflow: hidden; }
+.dv-hz-flaeche { position: absolute; left: 16px; right: 16px; bottom: 16px; }
+.dv-hz-bogen { position: absolute; left: 0; top: 0; }
+.dv-hz-mitte { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; line-height: 1.219; }
+.dv-hz-soll, .dv-hz-ist { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dv-hz-ist { opacity: 0.7; }
 .rolle-details .symbol-knopf { flex: 1 1 0; min-width: 0; }
 .rolle-details .symbol-knopf .og-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* Diagramme: Legende oben (Farbpunkt + Text) */
@@ -547,6 +565,34 @@ body.zieht, body.zieht * { cursor: grabbing !important; }
 .symbol-raster button.aktiv { border-color: var(--akzent); box-shadow: 0 0 0 1px var(--akzent); }
 .symbol-raster .sr-glyphe { font-family: "P4Symbol", sans-serif; font-size: 24px; line-height: 1; }
 .symbol-raster .sr-name { font-size: 10px; color: var(--text-leise); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- Firmware-Dialog */
+.fw-dialog { width: min(860px, 100%); height: auto; max-height: min(720px, 100%); }
+.fw-rumpf { flex: 1; overflow: auto; padding: var(--abstand-m) var(--abstand-l); display: flex; flex-direction: column; gap: var(--abstand-l); min-height: 0; }
+.fw-abschnitt { border: 1px solid var(--linie); border-radius: var(--radius); padding: var(--abstand-m); }
+.fw-abschnitt-kopf { display: flex; align-items: center; justify-content: space-between; gap: var(--abstand-s); margin-bottom: var(--abstand-s); }
+.fw-abschnitt-titel { font-weight: 600; }
+.fw-hinweis { margin-top: var(--abstand-s); font-size: var(--schrift-mini); color: var(--text-leise); word-break: break-all; }
+.fw-leer { padding: var(--abstand-s) 0; color: var(--text-leise); font-size: var(--schrift-klein); }
+.fw-tabelle { width: 100%; border-collapse: collapse; font-size: var(--schrift-klein); }
+.fw-tabelle th { text-align: left; font-weight: 600; color: var(--text-leise); padding: 6px var(--abstand-s); border-bottom: 1px solid var(--linie); white-space: nowrap; }
+.fw-tabelle td { padding: 6px var(--abstand-s); border-bottom: 1px solid var(--linie); vertical-align: middle; }
+.fw-tabelle tr:last-child td { border-bottom: 0; }
+.fw-tabelle tbody tr:hover td { background: var(--karte-hover); }
+.fw-tabelle .fw-zahl { text-align: right; white-space: nowrap; }
+.fw-tabelle .fw-aktion { text-align: right; white-space: nowrap; width: 1%; }
+.fw-version { font-family: ui-monospace, Consolas, monospace; font-size: var(--schrift-mini); }
+.fw-version.neu { color: var(--akzent-dunkel); font-weight: 600; }
+.fw-offline { color: var(--text-sehr-leise); }
+.fw-zustand { display: flex; flex-direction: column; gap: 3px; min-width: 140px; }
+.fw-zustand.fehler { color: var(--schlecht); }
+.fw-zustand.fertig { color: var(--gut); }
+.fw-upload { margin-bottom: var(--abstand-s); }
+.fw-upload-text { display: flex; justify-content: space-between; gap: var(--abstand-s); font-size: var(--schrift-klein); margin-bottom: var(--abstand-xs); }
+.fw-upload.fehler .fw-upload-text { color: var(--schlecht); }
+.fw-balken { height: 6px; border-radius: 3px; background: var(--hintergrund); overflow: hidden; }
+.fw-balken-fuell { height: 100%; width: 0; background: var(--akzent); transition: width 0.2s; }
+.fw-upload.fehler .fw-balken-fuell { background: var(--schlecht); }
 
 /* ---------------------------------------------------------------- Meldung */
 .meldung {

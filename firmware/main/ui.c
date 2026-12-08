@@ -5,7 +5,8 @@
  *  - Kacheltypen: schalter, anzeige, taster, dimmer, frei, kalender,
  *    energie (ui_energie.c), balken/linie (ui_diagramm.c), kamera (ui_kamera.c),
  *    spotify (ui_spotify.c), spotify_fav (wie taster), werte (bis 4 Werte,
- *    docs/schnittstelle-kacheln-5.md), wetter (ui_wetter.c, docs/schnittstelle-kacheln-6.md);
+ *    docs/schnittstelle-kacheln-5.md), wetter (ui_wetter.c, docs/schnittstelle-kacheln-6.md),
+ *    rollo, heizung (ui_heizung.c) und seite (docs/schnittstelle-kacheln-7.md);
  *    unbekannte Typen wie anzeige
  *  - Kacheln koennen mehrere Zellen ueberspannen (b, h)
  *  - optional: Zeile 2 (z2), Inline-Trend (trend), Farbe/Symbol aus Zustandsregeln
@@ -22,6 +23,7 @@
 #include "ui_kamera.h"
 #include "ui_spotify.h"
 #include "ui_wetter.h"
+#include "ui_heizung.h"
 #include "board.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
@@ -59,6 +61,9 @@ typedef enum {
     KT_SPOTIFY_FAV, /* "spotify_fav": wie taster (aktion "1"), "an" = Favorit spielt */
     KT_WERTE,       /* "werte": bis 4 Werte mit Namen aus <topic>/werte/<id> */
     KT_WETTER,      /* "wetter": jetzt + Vorhersage aus <topic>/wetter/<id>, Inhalt in ui_wetter.c */
+    KT_ROLLO,       /* "rollo": Zustand aus wert/<id>, Tasten hoch/runter -> aktion "hoch"/"runter" */
+    KT_HEIZUNG,     /* "heizung": Soll/Ist aus <topic>/heizung/<id>, Drehregler, Inhalt in ui_heizung.c */
+    KT_SEITE,       /* "seite": wie taster, Tippen wechselt auf die Seite "ziel" */
 } kachel_typ_t;
 
 /* Werte-Kachel: hoechstens 4 Reihen, Text je Wert wie von Symcon formatiert */
@@ -67,7 +72,7 @@ typedef enum {
 
 /* Typen, deren Inhalt ein eigenes Modul nach dem Layout erzeugt */
 #define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA || (t) == KT_SPOTIFY \
-                         || (t) == KT_WETTER)
+                         || (t) == KT_WETTER || (t) == KT_HEIZUNG)
 
 /* Inline-Trend: 48 Werte 0..1000 aus <topic>/trend/<id> */
 #define TREND_N 48
@@ -89,6 +94,9 @@ typedef struct {
     void     *griff;        /* aus ui_energie/_diagramm/_kamera/_spotify/_wetter_erzeugen() */
     lv_obj_t *werte_lbl[WERTE_MAX]; /* Werte: Label je belegter Reihe */
     uint8_t   werte_n;      /* Werte: Anzahl belegter Reihen (0..4) */
+    bool      steuerbar;    /* Rollo: Tasten bedienbar, sonst ausgegraut */
+    int8_t    ziel;         /* Seite: Index der Zielseite, -1 = ungueltig */
+    const lv_font_t *f_icon, *f_wert;   /* Rollo: Schriftstufen der Seite (Aufbau nach dem Layout) */
     const cJSON *cfg;       /* nur waehrend des Aufbaus gueltig */
     kachel_typ_t typ;
     bool tap;               /* frei: Tippen sendet aktion */
@@ -123,6 +131,11 @@ static werte_txt_t *s_werte_txt[MAX_ID];
 /* letztes Paket je Wetter-Kachel (Kopie, aus demselben Grund wie oben; das Modul
  * sendet unveraenderte Pakete nicht erneut) */
 static cJSON *s_wetter_paket[MAX_ID];
+/* letztes Paket je Heizungs-Kachel (Kopie, wie bei wetter) */
+static cJSON *s_heizung_paket[MAX_ID];
+static lv_obj_t *s_tv;                /* Seiten (Tileview), NULL = noch keine */
+static int       s_seiten_n;          /* Anzahl Seiten */
+static const cJSON *s_aufbau_seiten;  /* nur waehrend des Aufbaus: config "seiten" */
 /* Kopfzeile rechts: Temperatur, Text, Datum, Uhrzeit, WLAN (eine je Seite + Wartebildschirm) */
 typedef struct {
     lv_obj_t *temp, *text, *datum, *zeit, *wlan;
@@ -406,7 +419,8 @@ static void kachel_darstellen(int id)
     }
     if (k->wert_lbl) {
         char t[sizeof(w->t)];
-        text_anpassen(t, sizeof(t), w->gueltig ? w->t : "--");
+        /* Rollo ohne Wert: "–" (docs/schnittstelle-kacheln-7.md 2.1) */
+        text_anpassen(t, sizeof(t), w->gueltig ? w->t : k->typ == KT_ROLLO ? "–" : "--");
         lv_label_set_text(k->wert_lbl, t);
         /* frei ohne Variable bekommt keinen Wert: dann keine Zeile "--" */
         if (k->typ == KT_FREI) {
@@ -590,6 +604,55 @@ static void dimmer_event(lv_event_t *e)
     lv_timer_set_auto_delete(s_klick_timer, true);
 }
 
+/* Kurzes Aufleuchten (Rollo-Tasten, Seite): Zustand CHECKED traegt die
+ * Akzentfarbe; eine Animation ohne Wirkung nimmt ihn nach AUFLEUCHTEN_MS
+ * wieder weg. Die Animation haengt am Objekt und endet mit ihm. */
+#define AUFLEUCHTEN_MS 250
+
+static void aufleuchten_nichts(void *var, int32_t v)
+{
+    (void)var;
+    (void)v;
+}
+
+static void aufleuchten_ende(lv_anim_t *a)
+{
+    lv_obj_remove_state(lv_anim_get_user_data(a), LV_STATE_CHECKED);
+}
+
+static void aufleuchten(lv_obj_t *o)
+{
+    lv_anim_delete(o, aufleuchten_nichts);
+    lv_obj_add_state(o, LV_STATE_CHECKED);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_user_data(&a, o);
+    lv_anim_set_exec_cb(&a, aufleuchten_nichts);
+    lv_anim_set_values(&a, 0, 1);
+    lv_anim_set_duration(&a, AUFLEUCHTEN_MS);
+    lv_anim_set_completed_cb(&a, aufleuchten_ende);
+    lv_anim_start(&a);
+}
+
+/* Akzentfarbe fuer das Aufleuchten (und den gedrueckten Zustand) */
+static void aufleuchten_stil(lv_obj_t *o, uint32_t akzent)
+{
+    lv_obj_set_style_bg_color(o, lv_color_hex(akzent), LV_STATE_CHECKED);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(o, text_farbe_fuer(akzent), LV_STATE_CHECKED);
+}
+
+/* Gehe zu Seite: animiert wie beim Wischen (SCROLL_BEGIN/END -> seiten_wischen) */
+static void seite_wechseln(int ziel)
+{
+    if (!s_tv || ziel < 0 || ziel >= s_seiten_n) {
+        return;   /* ungueltiges Ziel: nichts */
+    }
+    ESP_LOGI(TAG, "Seite %d", ziel);
+    lv_tileview_set_tile_by_index(s_tv, (uint32_t)ziel, 0, LV_ANIM_ON);
+}
+
 static void kachel_event(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
@@ -605,6 +668,10 @@ static void kachel_event(lv_event_t *e)
     case KT_TASTER:
     case KT_SPOTIFY_FAV:   /* Modul spielt den Favoriten bzw. pausiert */
         mqtt_aktion(id, "1");
+        break;
+    case KT_SEITE:
+        aufleuchten(k->obj);
+        seite_wechseln(k->ziel);
         break;
     case KT_FREI:
     case KT_ENERGIE:    /* energie.umschalten: Modul wechselt den Modus */
@@ -1017,6 +1084,188 @@ static void werte_aufbauen(kachel_t *k, int id)
     werte_anzeigen(id);
 }
 
+/* ------------------------------------------------------------------ Rollo */
+
+/*
+ * Rollo-Kachel (docs/schnittstelle-kacheln-7.md 2.4). Aufbau einmal nach dem
+ * Layout (Groesse bekannt), danach aendert wert/<id> nur den Zustandstext
+ * (kachel_darstellen). Anordnung nach Kachelfeldern wie die Editor-Vorschau:
+ *  - b == h: Text klein oben, Zustand gross, unten zwei Tasten nebeneinander
+ *    (je halbe Breite, Hoehe 32 % der Kachel); Symbol erst ab 2 x 2
+ *  - b > h:  links Symbol, Text, Zustand; rechts die Tasten uebereinander
+ *  - h > b:  Text, Symbol, Zustand, darunter die Tasten uebereinander
+ * Tippen auf eine Taste: Aufleuchten + aktion "hoch"/"runter"; der Rest der
+ * Kachel nimmt keine Beruehrung an.
+ */
+#define ROLLO_LUECKE 8
+
+static const int SYM_STUFEN[] = {72, 60, 44, 30, 22};
+
+/* Symbolstufe: erste <= px, mindestens die kleinste */
+static int sym_stufe_bis(int px)
+{
+    int anzahl = sizeof(SYM_STUFEN) / sizeof(SYM_STUFEN[0]);
+    for (int i = 0; i < anzahl; i++) {
+        if (SYM_STUFEN[i] <= px) {
+            return SYM_STUFEN[i];
+        }
+    }
+    return SYM_STUFEN[anzahl - 1];
+}
+
+static void rollo_event(lv_event_t *e)
+{
+    int code = (int)(intptr_t)lv_event_get_user_data(e);
+    int id = code >> 1;
+    kachel_t *k = &s_k[id];
+    if (!k->obj || k->typ != KT_ROLLO || !k->steuerbar) {
+        return;
+    }
+    const char *richtung = (code & 1) ? "runter" : "hoch";
+    ESP_LOGI(TAG, "Rollo %d: %s", id, richtung);
+    mqtt_aktion(id, richtung);
+    aufleuchten(lv_event_get_current_target(e));
+}
+
+static void rollo_taste(kachel_t *k, int id, lv_obj_t *eltern, int32_t b, int32_t h, bool runter)
+{
+    lv_obj_t *t = lv_obj_create(eltern);
+    lv_obj_remove_style_all(t);
+    lv_obj_set_size(t, b, h);
+    lv_obj_set_style_radius(t, 18, 0);
+    lv_obj_set_style_bg_color(t, text_farbe_fuer(k->farbe), 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_20, 0);
+    lv_obj_set_style_bg_color(t, lv_color_hex(k->farbe_an), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(t, text_farbe_fuer(k->farbe_an), LV_STATE_PRESSED);
+    aufleuchten_stil(t, k->farbe_an);
+    lv_obj_set_style_opa(t, LV_OPA_30, LV_STATE_DISABLED);
+    lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS | LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_set_ext_click_area(t, 16);
+    if (k->steuerbar) {
+        lv_obj_add_event_cb(t, rollo_event, LV_EVENT_CLICKED, (void *)(intptr_t)((id << 1) | (runter ? 1 : 0)));
+    } else {
+        lv_obj_add_state(t, LV_STATE_DISABLED);   /* ausgegraut, nimmt nichts an */
+    }
+    char sym[5] = "";
+    schrift_symbol_utf8(runter ? "chevron-down" : "chevron-up", sym);
+    lv_obj_t *l = lv_label_create(t);
+    lv_obj_set_style_text_font(l, schrift_symbol(sym_stufe_bis((b < h ? b : h) * 55 / 100)), 0);
+    lv_label_set_text(l, sym);
+    lv_obj_center(l);
+}
+
+/*
+ * Text, Symbol und Zustand in "box" (Hoehe h): Zustand so gross wie die
+ * Seitenstufe erlaubt und passt, Symbol nur, wenn danach noch Platz ist.
+ */
+static void rollo_info(kachel_t *k, lv_obj_t *box, int32_t h, bool klein, bool symbol_zuerst, bool mit_symbol)
+{
+    int32_t luft = lv_obj_get_style_pad_row(box, 0);
+    const lv_font_t *ft = schrift_text(stufe_bis(k->text_max * (klein ? 60 : 75) / 100));
+    int32_t h_text = k->text[0] ? lv_font_get_line_height(ft) + luft : 0;
+
+    int nt = sizeof(TEXT_STUFEN) / sizeof(TEXT_STUFEN[0]);
+    const lv_font_t *fw = schrift_text(TEXT_STUFEN[nt - 1]);
+    int32_t zw_max = lv_font_get_line_height(k->f_wert);
+    for (int i = 0; i < nt; i++) {
+        const lv_font_t *f = schrift_text(TEXT_STUFEN[i]);
+        if (lv_font_get_line_height(f) > zw_max) {
+            continue;
+        }
+        fw = f;
+        if (h_text + lv_font_get_line_height(f) <= h) {
+            break;
+        }
+    }
+    const lv_font_t *fi = NULL;
+    if (mit_symbol && k->sym[0]) {
+        int ns = sizeof(SYM_STUFEN) / sizeof(SYM_STUFEN[0]);
+        int32_t zi_max = lv_font_get_line_height(k->f_icon);
+        for (int i = 0; i < ns && !fi; i++) {
+            const lv_font_t *f = schrift_symbol(SYM_STUFEN[i]);
+            int32_t zi = lv_font_get_line_height(f);
+            if (zi <= zi_max && h_text + lv_font_get_line_height(fw) + luft + zi <= h) {
+                fi = f;
+            }
+        }
+    }
+
+    for (int teil = 0; teil < 3; teil++) {
+        /* Reihenfolge: Text, Symbol, Zustand bzw. Symbol, Text, Zustand */
+        bool ist_text = symbol_zuerst ? teil == 1 : teil == 0;
+        bool ist_symbol = symbol_zuerst ? teil == 0 : teil == 1;
+        if (ist_text && k->text[0]) {
+            char t[96];
+            text_anpassen(t, sizeof(t), k->text);
+            lv_obj_t *l = label_einzeilig(box, ft, t, 1);
+            lv_obj_set_width(l, lv_pct(100));
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+            if (klein) {
+                lv_obj_set_style_text_opa(l, LV_OPA_80, 0);
+            }
+        } else if (ist_symbol && fi) {
+            k->icon_lbl = lv_label_create(box);
+            lv_obj_set_style_text_font(k->icon_lbl, fi, 0);
+            lv_label_set_text(k->icon_lbl, k->sym);
+        } else if (teil == 2) {
+            k->wert_lbl = label_einzeilig(box, fw, "–", 1);
+            lv_obj_set_width(k->wert_lbl, lv_pct(100));
+            lv_obj_set_style_text_align(k->wert_lbl, LV_TEXT_ALIGN_CENTER, 0);
+        }
+    }
+}
+
+static void rollo_aufbauen(kachel_t *k, int id)
+{
+    lv_obj_t *o = k->obj;
+    int32_t b = lv_obj_get_content_width(o);
+    int32_t h = lv_obj_get_content_height(o);
+    bool breit = k->b > k->h, hoch = k->h > k->b;
+    lv_obj_set_flex_flow(o, breit ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(o, ROLLO_LUECKE, 0);
+    lv_obj_set_style_pad_column(o, ROLLO_LUECKE, 0);
+
+    lv_obj_t *info = behaelter(o);
+    lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(info, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(info, 4, 0);
+    lv_obj_t *tasten = behaelter(o);
+    lv_obj_set_style_pad_row(tasten, ROLLO_LUECKE, 0);
+    lv_obj_set_style_pad_column(tasten, ROLLO_LUECKE, 0);
+
+    int32_t tb, th;   /* Groesse einer Taste */
+    if (breit) {
+        int32_t rb = b * 2 / 5;
+        lv_obj_set_size(info, b - rb - ROLLO_LUECKE, h);
+        lv_obj_set_size(tasten, rb, h);
+        lv_obj_set_flex_flow(tasten, LV_FLEX_FLOW_COLUMN);
+        tb = rb;
+        th = (h - ROLLO_LUECKE) / 2;
+        rollo_info(k, info, h, false, true, true);
+    } else if (hoch) {
+        int32_t tasten_h = h * 45 / 100;
+        lv_obj_set_size(info, b, h - tasten_h - ROLLO_LUECKE);
+        lv_obj_set_size(tasten, b, tasten_h);
+        lv_obj_set_flex_flow(tasten, LV_FLEX_FLOW_COLUMN);
+        tb = b;
+        th = (tasten_h - ROLLO_LUECKE) / 2;
+        rollo_info(k, info, h - tasten_h - ROLLO_LUECKE, false, false, true);
+    } else {
+        th = lv_obj_get_height(o) * 32 / 100;
+        lv_obj_set_size(info, b, h - th - ROLLO_LUECKE);
+        lv_obj_set_size(tasten, b, th);
+        lv_obj_set_flex_flow(tasten, LV_FLEX_FLOW_ROW);
+        tb = (b - ROLLO_LUECKE) / 2;
+        rollo_info(k, info, h - th - ROLLO_LUECKE, true, false, k->b >= 2);
+    }
+    rollo_taste(k, id, tasten, tb, th, false);
+    rollo_taste(k, id, tasten, tb, th, true);
+    kachel_darstellen(id);
+}
+
 /* ------------------------------------------------------------------ Aufbau Kachel */
 
 static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
@@ -1045,13 +1294,18 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
            : strcmp(typ, "spotify_fav") == 0 ? KT_SPOTIFY_FAV
            : strcmp(typ, "werte") == 0    ? KT_WERTE
            : strcmp(typ, "wetter") == 0   ? KT_WETTER
+           : strcmp(typ, "rollo") == 0    ? KT_ROLLO
+           : strcmp(typ, "heizung") == 0  ? KT_HEIZUNG
+           : strcmp(typ, "seite") == 0    ? KT_SEITE
            : KT_ANZEIGE;   /* "anzeige" und unbekannte Typen: nur anzeigen */
     k->tap      = cJSON_IsTrue(cJSON_GetObjectItem(kj, "tap"));
     if (k->typ == KT_ENERGIE) {
         k->tap = cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "energie"), "umschalten"));
     } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA || k->typ == KT_SPOTIFY || k->typ == KT_WERTE
-               || k->typ == KT_WETTER) {
-        k->tap = false;   /* Diagramm/Werte/Wetter: kein Tippen; Kamera/Spotify: Vollbild im eigenen Modul */
+               || k->typ == KT_WETTER || k->typ == KT_ROLLO || k->typ == KT_HEIZUNG || k->typ == KT_SEITE) {
+        /* Diagramm/Werte/Wetter: kein Tippen; Kamera/Spotify/Heizung: Vollbild im eigenen
+         * Modul; Rollo: nur die Tasten; Seite: eigener Fall in kachel_event */
+        k->tap = false;
     }
     k->cfg      = kj;
     int b = zahl(kj, "b", 1), h = zahl(kj, "h", 1);
@@ -1065,10 +1319,22 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
         k->max = k->min + 100;
     }
     strlcpy(k->text, text(kj, "text"), sizeof(k->text));
+    k->ziel = -1;
+    if (k->typ == KT_ROLLO) {
+        /* fehlt "steuerbar", gilt die Kachel als bedienbar */
+        k->steuerbar = !cJSON_IsFalse(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "rollo"), "steuerbar"));
+    } else if (k->typ == KT_SEITE) {
+        int ziel = zahl(cJSON_GetObjectItem(kj, "seite"), "ziel", -1);
+        k->ziel = (int8_t)(ziel >= 0 && ziel < MAX_SEITEN ? ziel : -1);
+        /* ohne Kacheltext: Name der Zielseite (docs/schnittstelle-kacheln-7.md 4.1) */
+        if (!k->text[0] && k->ziel >= 0) {
+            strlcpy(k->text, text(cJSON_GetArrayItem(s_aufbau_seiten, k->ziel), "name"), sizeof(k->text));
+        }
+    }
 
     /* Knopf nur, wenn Tippen etwas ausloest */
     bool knopf = k->typ == KT_SCHALTER || k->typ == KT_TASTER || k->typ == KT_DIMMER
-              || k->typ == KT_SPOTIFY_FAV
+              || k->typ == KT_SPOTIFY_FAV || k->typ == KT_SEITE
               || ((k->typ == KT_FREI || k->typ == KT_ENERGIE) && k->tap);
     lv_obj_t *o = knopf ? lv_button_create(raster) : lv_obj_create(raster);
     k->obj = o;
@@ -1099,6 +1365,17 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     }
     if (k->typ == KT_KALENDER) {
         kalender_erstellen(k, f);
+        kachel_darstellen(id);
+        return;
+    }
+    if (k->typ == KT_ROLLO) {
+        /* Inhalt in rollo_aufbauen(), sobald die Groesse bekannt ist */
+        k->f_icon = f.icon;
+        k->f_wert = f.wert;
+        if (!schrift_symbol_utf8(text(kj, "icon"), k->sym)
+            && !schrift_symbol_utf8("bars-staggered", k->sym)) {
+            schrift_symbol_utf8("window-maximize", k->sym);
+        }
         kachel_darstellen(id);
         return;
     }
@@ -1153,6 +1430,8 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
         k->sym[0] = 0;
         if (k->typ == KT_SPOTIFY_FAV) {
             schrift_symbol_utf8("music", k->sym);   /* Standardsymbol laut Vertrag */
+        } else if (k->typ == KT_SEITE) {
+            schrift_symbol_utf8("arrow-right", k->sym);
         }
     }
     if (!schrift_symbol_utf8(text(kj, "icon_an"), k->sym_an)) {
@@ -1164,9 +1443,12 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     lv_label_set_text(k->icon_lbl, k->sym[0] ? k->sym : k->sym_an);
     lv_obj_set_style_text_font(k->icon_lbl, f.icon, 0);
     sichtbar(k->icon_lbl, k->sym[0] || k->sym_an[0]);
-    if (k->typ != KT_TASTER && k->typ != KT_SPOTIFY_FAV) {
+    if (k->typ != KT_TASTER && k->typ != KT_SPOTIFY_FAV && k->typ != KT_SEITE) {
         k->wert_lbl = lv_label_create(o);
         lv_obj_set_style_text_font(k->wert_lbl, f.wert, 0);
+    }
+    if (k->typ == KT_SEITE) {
+        aufleuchten_stil(o, k->farbe_an);
     }
     kachel_darstellen(id);
 }
@@ -1596,6 +1878,7 @@ void ui_konfig_uebernehmen(const char *json)
         case KT_KAMERA:   ui_kamera_freigeben(k->griff);   break;
         case KT_SPOTIFY:  ui_spotify_freigeben(k->griff);  break;
         case KT_WETTER:   ui_wetter_freigeben(k->griff);   break;
+        case KT_HEIZUNG:  ui_heizung_freigeben(k->griff);  break;
         default:          break;
         }
         k->griff = NULL;
@@ -1608,6 +1891,8 @@ void ui_konfig_uebernehmen(const char *json)
     s_warte_lbl = NULL;
     s_warte_status = NULL;
     s_kopf_anzahl = 0;
+    s_tv = NULL;
+    s_seiten_n = 0;
     /* Trend-Punkte erst nach dem Loeschen der Linien freigeben */
     for (int i = 0; i < MAX_ID; i++) {
         if (s_k[i].obj || s_k[i].trend) {
@@ -1623,6 +1908,7 @@ void ui_konfig_uebernehmen(const char *json)
     lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_all(scr, 0, 0);
     lv_obj_t *tv = lv_tileview_create(scr);
+    s_tv = tv;
     lv_obj_set_size(tv, lv_pct(100), lv_pct(100));
     lv_obj_set_style_bg_color(tv, lv_color_hex(FARBE_HINTERGRUND), 0);
     lv_obj_set_scrollbar_mode(tv, LV_SCROLLBAR_MODE_OFF);
@@ -1635,6 +1921,8 @@ void ui_konfig_uebernehmen(const char *json)
     if (anzahl > MAX_SEITEN) {
         anzahl = MAX_SEITEN;
     }
+    s_seiten_n = anzahl;
+    s_aufbau_seiten = seiten;   /* Seitennamen fuer "seite" ohne Text */
 
     for (int s = 0; s < anzahl; s++) {
         const cJSON *sj = cJSON_GetArrayItem(seiten, s);
@@ -1714,6 +2002,8 @@ void ui_konfig_uebernehmen(const char *json)
         }
     }
 
+    s_aufbau_seiten = NULL;
+
     if (anzahl == 0) {
         lv_obj_t *l = lv_label_create(tv);
         lv_label_set_text(l, "Keine Seiten konfiguriert");
@@ -1721,11 +2011,11 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_center(l);
     }
 
-    /* Energie-, Diagramm-, Kamera-, Spotify-, Wetter- und Werte-Kacheln: erst jetzt (einmal Layout
+    /* Energie-, Diagramm-, Kamera-, Spotify-, Wetter-, Heizungs-, Rollo- und Werte-Kacheln: erst jetzt (einmal Layout
      * berechnen), damit die Container beim Erzeugen ihre endgueltige Groesse haben */
     bool modul_da = false;
     for (int i = 0; i < MAX_ID; i++) {
-        modul_da |= s_k[i].obj && (INHALT_MODUL(s_k[i].typ) || s_k[i].typ == KT_WERTE);
+        modul_da |= s_k[i].obj && (INHALT_MODUL(s_k[i].typ) || s_k[i].typ == KT_WERTE || s_k[i].typ == KT_ROLLO);
     }
     if (modul_da) {
         lv_obj_update_layout(scr);
@@ -1739,6 +2029,11 @@ void ui_konfig_uebernehmen(const char *json)
             case KT_KAMERA:   k->griff = ui_kamera_erzeugen(k->obj, k->cfg);            break;
             case KT_SPOTIFY:  k->griff = ui_spotify_erzeugen(k->obj, k->cfg);           break;
             case KT_WERTE:    werte_aufbauen(k, i);                                     break;
+            case KT_ROLLO:    rollo_aufbauen(k, i);                                     break;
+            case KT_HEIZUNG:
+                k->griff = ui_heizung_erzeugen(k->obj, k->cfg, stufe_bis(k->text_max * 60 / 100));
+                ui_heizung_paket(k->griff, s_heizung_paket[i]);   /* gemerktes Paket, NULL = keins */
+                break;
             case KT_WETTER:
                 k->griff = ui_wetter_erzeugen(k->obj, k->cfg);
                 ui_wetter_paket(k->griff, s_wetter_paket[i]);   /* gemerktes Paket, NULL = keins */
@@ -1878,6 +2173,23 @@ void ui_wetter_setzen(int id, const cJSON *paket)
     }
 }
 
+void ui_heizung_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID) {
+        return;
+    }
+    /* merken, auch ohne (passende) Kachel: kommt evtl. vor der Konfiguration
+     * und wird nach einem Neuaufbau evtl. nicht erneut gesendet */
+    cJSON *kopie = cJSON_Duplicate(paket, true);
+    if (kopie) {
+        cJSON_Delete(s_heizung_paket[id]);
+        s_heizung_paket[id] = kopie;
+    }
+    if (s_k && s_k[id].obj && s_k[id].typ == KT_HEIZUNG && s_k[id].griff) {
+        ui_heizung_paket(s_k[id].griff, paket);
+    }
+}
+
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend)
 {
     (void)r;
@@ -1926,6 +2238,7 @@ void ui_sperre(bool aktiv)
 {
     if (aktiv) {
         dialog_schliessen();
+        ui_heizung_vollbild_schliessen();
         lv_obj_remove_flag(s_sperre, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(s_sperre);   /* auch ueber offenen Auswahllisten */
     } else {

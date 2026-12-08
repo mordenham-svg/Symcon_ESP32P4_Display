@@ -11,6 +11,7 @@
 #include "anzeige_lock.h"
 #include "board.h"
 #include "einstellungen.h"
+#include "fw_update.h"
 #include "ui.h"
 #include "zugang.h"
 #include "zeit.h"
@@ -55,7 +56,8 @@ static void wert_auswerten(int id, const char *json)
     cJSON_Delete(w);
 }
 
-/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>, spotify/<id>[/liste], werte/<id>, wetter/<id>: JSON ausserhalb der Sperre lesen,
+/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>, spotify/<id>[/liste], werte/<id>, wetter/<id>,
+ * heizung/<id>: JSON ausserhalb der Sperre lesen,
  * dann im LVGL-Kontext an ui.c weitergeben */
 static void paket_weiterleiten(int id, const char *json, void (*ziel)(int, const cJSON *))
 {
@@ -114,6 +116,11 @@ static void nachricht(const char *top, const char *daten)
         paket_weiterleiten(atoi(rest + 6), daten, ui_werte_setzen);
     } else if (strncmp(rest, "wetter/", 7) == 0) {
         paket_weiterleiten(atoi(rest + 7), daten, ui_wetter_setzen);
+    } else if (strncmp(rest, "heizung/", 8) == 0) {
+        paket_weiterleiten(atoi(rest + 8), daten, ui_heizung_setzen);
+    } else if (strcmp(rest, "update") == 0) {
+        /* Firmware-Update-Auftrag (docs/schnittstelle-firmware-update.md 2.1) */
+        fw_update_auftrag(daten);
     } else if (strncmp(rest, "spotify/", 8) == 0) {
         /* spotify/<id> = Zustand, spotify/<id>/liste = Geraete/Favoriten */
         char *ende = NULL;
@@ -163,6 +170,12 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         /* Etappe Kacheln 6: Wetter (QoS 0) */
         topic(t, sizeof(t), "wetter/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
+        /* Etappe Kacheln 7: Heizung (QoS 0) */
+        topic(t, sizeof(t), "heizung/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        /* Etappe 8: Firmware-Update-Auftrag (QoS 1, nicht retained) */
+        topic(t, sizeof(t), "update");
+        esp_mqtt_client_subscribe(s_client, t, 1);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");
         {
@@ -262,4 +275,24 @@ void mqtt_anwesenheit(bool da)
     char t[128];
     topic(t, sizeof(t), "anwesenheit");
     esp_mqtt_client_enqueue(s_client, t, da ? "1" : "0", 0, 1, 1, true);
+}
+
+void mqtt_update_status(const char *zustand, int prozent, const char *text)
+{
+    if (!s_verbunden) {
+        return;
+    }
+    char t[128];
+    topic(t, sizeof(t), "update/status");
+    cJSON *st = cJSON_CreateObject();
+    cJSON_AddStringToObject(st, "zustand", zustand);
+    cJSON_AddNumberToObject(st, "prozent", prozent);
+    cJSON_AddStringToObject(st, "text", text ? text : "");
+    char *nutzlast = cJSON_PrintUnformatted(st);
+    if (nutzlast) {
+        /* direkt senden (nicht einreihen): "fertig" muss vor dem Neustart raus */
+        esp_mqtt_client_publish(s_client, t, nutzlast, 0, 0, 0);
+        cJSON_free(nutzlast);
+    }
+    cJSON_Delete(st);
 }

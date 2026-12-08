@@ -25,6 +25,7 @@
       <button id="btnZoomPlus" class="knopf knopf-icon" title="Vergrößern">+</button>
     </div>
     <div class="kopf-platz"></div>
+    <button id="btnFirmware" class="knopf" title="Firmware hochladen und Displays aktualisieren">Firmware</button>
     <div id="status" class="status" role="status">Wird geladen …</div>
     <button id="btnSpeichern" class="knopf knopf-primaer" disabled>Speichern &amp; senden</button>
   </header>
@@ -91,6 +92,39 @@
     </div>
     <div id="symbolRaster" class="symbol-raster"></div>
     <div id="symbolInfo" class="dialog-fuss"></div>
+  </div>
+</div>
+
+<!-- Firmware-Update (docs/schnittstelle-firmware-update.md 5) -->
+<div id="firmwareDialog" class="dialog-hinter" hidden>
+  <div class="dialog fw-dialog" role="dialog" aria-modal="true" aria-labelledby="firmwareTitel">
+    <div class="dialog-kopf">
+      <span id="firmwareTitel">Firmware</span>
+      <button id="firmwareZu" class="knopf knopf-icon knopf-flach" title="Schließen">&times;</button>
+    </div>
+    <div class="fw-rumpf">
+      <div class="fw-abschnitt">
+        <div class="fw-abschnitt-kopf">
+          <span class="fw-abschnitt-titel">Firmware-Dateien</span>
+          <input id="fwDatei" type="file" accept=".bin,application/octet-stream" hidden>
+          <button id="fwWaehlen" class="knopf">Datei hochladen …</button>
+        </div>
+        <div id="fwUpload" class="fw-upload" hidden>
+          <div class="fw-upload-text"><span id="fwUploadName"></span><span id="fwUploadProzent"></span></div>
+          <div class="fw-balken"><div id="fwUploadBalken" class="fw-balken-fuell"></div></div>
+        </div>
+        <div id="fwDateien"></div>
+        <div id="fwOrdner" class="fw-hinweis"></div>
+      </div>
+      <div class="fw-abschnitt">
+        <div class="fw-abschnitt-kopf">
+          <span class="fw-abschnitt-titel">Displays</span>
+          <button id="fwAlle" class="knopf knopf-primaer">Alle aktualisieren</button>
+        </div>
+        <div id="fwDisplays"></div>
+      </div>
+    </div>
+    <div id="fwFuss" class="dialog-fuss">Wird geladen …</div>
   </div>
 </div>
 

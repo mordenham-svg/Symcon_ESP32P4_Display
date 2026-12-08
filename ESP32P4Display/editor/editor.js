@@ -1,6 +1,6 @@
 /* Wanddisplay-Editor (ESP32-P4, Auflösung je nach Displaytyp und Ausrichtung, z. B. 720 × 1280, 720 × 720, 1280 × 800) – reines JavaScript, keine Bibliotheken.
    Gliederung: Konstanten · Hilfen · Geometrie (rein) · Symbole/Schrift · Zustand/Verlauf ·
-   Vorschau · Seiten · Drag-and-drop · Bibliothek · Einstellungen · Symbol-Dialog · API · Start */
+   Vorschau · Seiten · Drag-and-drop · Bibliothek · Einstellungen · Symbol-Dialog · Firmware-Dialog · API · Start */
 'use strict';
 (() => {
 
@@ -28,6 +28,8 @@ const BIB_VORSCHAU = 300;   // Bibliothekskachel: Display-Pixel (wird verkleiner
 const TYPEN = [
   ['schalter', 'Schalter'], ['taster', 'Taster/Skript'],
   ['dimmer', 'Dimmer/Wert'], ['anzeige', 'Anzeige'],
+  ['rollo', 'Rollo'], ['heizung', 'Heizung'],
+  ['seite', 'Gehe zu Seite'],
   ['frei', 'Frei'], ['energie', 'Energiefluss'],
   ['balken', 'Balkendiagramm'], ['linie', 'Liniendiagramm'],
   ['kalender', 'Kalender'], ['kamera', 'Kamera'],
@@ -38,6 +40,11 @@ const TYPEN = [
 // (schnittstelle-kacheln-3.md 1, schnittstelle-kacheln-5.md)
 const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera', 'spotify', 'werte', 'wetter']);
 const DIAGRAMM = new Set(['balken', 'linie']);
+// Kacheln mit eigenen Variablen in optionen (schnittstelle-kacheln-7.md): keine Kachel-Variable, keine Zustände/Trend
+const EIGEN = new Set(['rollo', 'heizung', 'seite']);
+// Heizung: Rückfall ohne Angaben/Profil (kacheln-7 3.1), Beispielpaket wie MQTT heizung/<id> (3.3)
+const HEIZUNG_STD = { min: 5, max: 30, schritt: 0.5 };
+const HEIZUNG_BEISPIEL = { soll: 21.5, st: '21,5 °C', it: '20,8 °C' };
 const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, linie: { b: 2, h: 1 }, kalender: { b: 1, h: 1 }, kamera: { b: 1, h: 1 },
   spotify: { b: 2, h: 1 }, spotify_fav: { b: 1, h: 1 } };
 // Diagramme (schnittstelle-kacheln-3.md 3)
@@ -378,6 +385,26 @@ const kameraStandard = () => ({ ...KAMERA_STANDARD });
 const spotifyErste = () => ((bibliothek.spotify || [])[0] || {}).id || 0;
 const spotifyStandard = () => ({ instanz: spotifyErste(), intervall: 5, cover: true, favoriten: [] });
 const spotifyFavStandard = () => ({ instanz: spotifyErste(), uri: '', name: '' });
+// Rollo / Heizung / Gehe zu Seite (schnittstelle-kacheln-7.md 2.1, 3.1, 4.1); Heizung min/max/schritt 0 = aus dem Profil
+const rolloStandard = () => ({ zustand: 0, ziel: 0, hoch: '0', runter: '100', skript: 0 });
+const heizungStandard = () => ({ soll: 0, ist: 0, min: 0, max: 0, schritt: 0 });
+const seiteStandard = () => ({ ziel: 0 });
+
+function rolloNormal(roh) {
+  const r = istObjekt(roh) ? { ...roh } : {};
+  for (const f of ['zustand', 'ziel', 'skript']) r[f] = Math.max(0, ganz(r[f], 0));
+  r.hoch = r.hoch == null ? '0' : String(r.hoch).slice(0, MAX_TEXT);
+  r.runter = r.runter == null ? '100' : String(r.runter).slice(0, MAX_TEXT);
+  return r;
+}
+function heizungNormal(roh) {
+  const h = istObjekt(roh) ? { ...roh } : {};
+  for (const f of ['soll', 'ist']) h[f] = Math.max(0, ganz(h[f], 0));
+  for (const f of ['min', 'max', 'schritt']) h[f] = zahl(h[f], 0);
+  h.schritt = Math.max(0, h.schritt);
+  return h;
+}
+const seiteOptNormal = (roh) => ({ ...(istObjekt(roh) ? roh : {}), ziel: Math.max(0, ganz(istObjekt(roh) ? roh.ziel : 0, 0)) });
 
 /** Block „diagramm“ (3.1) vervollständigen; im Editor immer 4 Reihen (leere werden beim Speichern hinten abgeschnitten) */
 function diagrammNormal(roh) {
@@ -493,6 +520,9 @@ function optionenNormal(roh) {
   if (hat(o, 'werte')) o.werte = werteNormal(o.werte);
   if (hat(o, 'kamera')) o.kamera = kameraNormal(o.kamera);
   if (hat(o, 'spotify')) o.spotify = spotifyNormal(o.spotify);
+  if (hat(o, 'rollo')) o.rollo = rolloNormal(o.rollo);
+  if (hat(o, 'heizung')) o.heizung = heizungNormal(o.heizung);
+  if (hat(o, 'seite')) o.seite = seiteOptNormal(o.seite);
   return o;
 }
 
@@ -542,6 +572,9 @@ function typOptionen(k) {
   if (k.typ === 'wetter' && !o.wetter) o.wetter = wetterStandard();
   if (k.typ === 'kamera' && !o.kamera) o.kamera = kameraStandard();
   if (k.typ === 'spotify' && !o.spotify) o.spotify = spotifyStandard();
+  if (k.typ === 'rollo' && !o.rollo) o.rollo = rolloStandard();
+  if (k.typ === 'heizung' && !o.heizung) o.heizung = heizungStandard();
+  if (k.typ === 'seite' && !o.seite) o.seite = seiteStandard();
   if (k.typ === 'spotify_fav') {
     if (!o.spotify) o.spotify = spotifyFavStandard();
     if (!hat(o.spotify, 'uri')) o.spotify.uri = '';
@@ -1601,9 +1634,207 @@ function spezialElement(k, breite, hoehe, f) {
   return e;
 }
 
+// ---------------------------------------------------------------- Rollo / Heizung / Gehe zu Seite (schnittstelle-kacheln-7.md)
+/** Größte Schriftstufe ≤ max, bei der t in b × h passt */
+const passPx = (t, b, h, max) => TEXT_STUFEN.find((s) => s <= max && textBreite(t, s) <= b && zeilenHoehe(s) <= h)
+  || TEXT_STUFEN[TEXT_STUFEN.length - 1];
+/** Formatierter Wert einer Variable aus api=bibliothek / api=werte ('' = keiner) */
+const wertText = (id) => (id > 0 && hat(werte, id) && werte[id].wert != null && werte[id].wert !== '' ? String(werte[id].wert) : '');
+
+/** rollo/heizung: api=vorschau → {paket, konfig} (Modul: rollo paket {t}, konfig {steuerbar};
+ *  heizung paket {soll, st, it}, konfig {min, max, schritt, steuerbar, ist}); null = (noch) keine Antwort.
+ *  Bis zur Antwort bzw. bei Fehler rechnet der Editor aus den Variablenwerten (api=bibliothek/werte). */
+function eigenVorschau(k) {
+  if (!geladen || k._bib) return null;   // Bibliotheksbilder: nur Variablenwerte, keine Abfrage je Objekt
+  const o = (k.optionen && k.optionen[k.typ]) || {};
+  if (k.typ === 'rollo' ? !(o.zustand > 0) : !(o.soll > 0 || o.ist > 0)) return null;
+  const key = JSON.stringify([k.typ, o]);
+  let c = vorschauCache.get(key);
+  if (!c || (!c.laeuft && Date.now() - c.zeit > WERTE_INTERVALL)) {
+    const alt = c;
+    c = { paket: alt ? alt.paket : null, konfig: alt ? alt.konfig : null, fehler: '', zeit: Date.now(), laeuft: true };
+    vorschauCache.set(key, c);
+    if (vorschauCache.size > 80) vorschauCache.delete(vorschauCache.keys().next().value);
+    const { _uid, ...body } = k;
+    body.optionen = optionenSauber(body.optionen);
+    holeJson('?api=vorschau', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then((d) => {
+        if (!d.ok || !istObjekt(d.paket)) throw new Error(d.fehler || 'Keine Vorschau');
+        const neu = JSON.stringify([d.paket, d.konfig]) !== JSON.stringify([c.paket, c.konfig]);
+        c.paket = d.paket; c.konfig = istObjekt(d.konfig) ? d.konfig : {};
+        if (neu) spaeterNeuZeichnen(false);
+      })
+      .catch((e) => { c.paket = null; c.konfig = null; c.fehler = e.message; })
+      .finally(() => { c.laeuft = false; c.zeit = Date.now(); });
+  }
+  return c.paket ? c : null;
+}
+
+/** Rollo steuerbar (2.2): Skript gesetzt oder Ziel-Variable (0 = Zustand) vorhanden mit Aktion */
+function rolloSteuerbar(r) {
+  if (r.skript > 0) return true;
+  const id = r.ziel > 0 ? r.ziel : r.zustand;
+  if (!(id > 0)) return false;
+  const o = bibIndex.get(id);
+  return o ? o.aktion !== false : !bibliothek.objekte.length;
+}
+
+/** Heizung: Bereich min/max/schritt (3.1): Editor-Feld > 0, sonst Profil der Soll-Variable (Bibliothek), sonst 5/30/0,5 */
+function heizungBereich(h) {
+  const o = h.soll > 0 ? bibIndex.get(h.soll) : null;
+  const pmin = o ? zahl(o.min, NaN) : NaN, pmax = o ? zahl(o.max, NaN) : NaN;
+  const profilOk = Number.isFinite(pmin) && Number.isFinite(pmax) && pmax > pmin;
+  const min = h.min ? h.min : (profilOk ? pmin : HEIZUNG_STD.min);
+  let max = h.max ? h.max : (profilOk ? pmax : HEIZUNG_STD.max);
+  if (max <= min) max = min + 1;
+  const ps = o ? zahl(o.schritt, 0) : 0;
+  return { min, max, schritt: h.schritt > 0 ? h.schritt : (ps > 0 ? ps : HEIZUNG_STD.schritt) };
+}
+
+/** Paket wie MQTT heizung/<id> (3.3) aus den Variablenwerten: {soll, st, it}; ohne Soll-Variable Beispiel */
+function heizungPaket(h) {
+  if (!(h.soll > 0)) return { paket: { ...HEIZUNG_BEISPIEL }, beispiel: true };
+  const p = {};
+  const w = hat(werte, h.soll) ? werte[h.soll] : null;
+  if (w && w.zahl != null && Number.isFinite(Number(w.zahl))) p.soll = Number(w.zahl);
+  if (wertText(h.soll)) p.st = wertText(h.soll);
+  if (h.ist > 0 && wertText(h.ist)) p.it = wertText(h.ist);
+  return { paket: p, beispiel: false };
+}
+
+/** rollo (2.4): 1 × 1 / quadratisch Text, Zustand, Tasten nebeneinander; breiter als hoch: links Symbol/Text/Zustand,
+ *  rechts Tasten übereinander; höher als breit: Text, Symbol, Zustand, darunter Tasten übereinander */
+function rolloInhalt(k, B, H, f) {
+  const r = (k.optionen && k.optionen.rollo) || rolloStandard();
+  const beispiel = !(r.zustand > 0);
+  const v = eigenVorschau(k);
+  const zt = beispiel ? '45 %' : v ? String(v.paket.t == null || v.paket.t === '' ? '–' : v.paket.t) : (wertText(r.zustand) || '–');
+  const aus = !beispiel && !(v && typeof v.konfig.steuerbar === 'boolean' ? v.konfig.steuerbar : rolloSteuerbar(r));
+  const cp = symbolCode(k.symbol) || symbolCode('bars-staggered');
+  const pad = 12, luecke = 8;
+  const box = el('div', { class: 'dv-ro' + (k.b > k.h ? ' quer' : k.h > k.b ? ' hoch' : '') });
+  const taste = (sym, b, h) => el('div', { class: 'dv-ro-taste' + (aus ? ' aus' : ''),
+    style: { width: Math.round(b) + 'px', height: Math.round(h) + 'px', fontSize: Math.round(grenze(Math.min(b, h) * 0.45, 14, 64)) + 'px' } },
+  glyphe(symbolCode(sym)));
+  const tpx = titelPx(f);
+  if (k.b > k.h) {
+    const tb = Math.round(Math.max(B * 0.3, Math.min(B * 0.4, H * 0.9)));
+    const th = (H - 2 * pad - luecke) / 2;
+    const lb = B - tb - 3 * pad;
+    const lh = H - 2 * pad;
+    const spx = Math.round(grenze(Math.min(f.sym, lh * 0.3), 14, f.sym));
+    const rest = lh - zeilenHoehe(spx, ZEILE_SYM) - (k.text ? zeilenHoehe(tpx) : 0) - 8;
+    box.append(el('div', { class: 'dv-ro-links', style: { width: lb + 'px' } },
+      cp ? el('div', { class: 'dv-sym', text: glyphe(cp), style: { fontSize: spx + 'px' } }) : null,
+      k.text ? el('div', { class: 'dv-ro-text', text: k.text, style: { fontSize: tpx + 'px' } }) : null,
+      el('div', { class: 'dv-ro-zustand', text: zt, style: { fontSize: passPx(zt, lb, Math.max(14, rest), Math.round(f.wert * 1.2)) + 'px' } })),
+    el('div', { class: 'dv-ro-tasten', style: { width: tb + 'px' } }, taste('chevron-up', tb, th), taste('chevron-down', tb, th)));
+  } else if (k.h > k.b) {
+    const bb = B - 2 * pad;
+    const th = Math.round(Math.max(H * 0.15, 44));
+    const oben = H - 2 * pad - 2 * th - 2 * luecke;
+    const spx = Math.round(grenze(Math.min(f.sym, oben * 0.3), 14, f.sym));
+    const rest = oben - zeilenHoehe(spx, ZEILE_SYM) - (k.text ? zeilenHoehe(tpx) : 0) - 8;
+    box.append(el('div', { class: 'dv-ro-oben' },
+      k.text ? el('div', { class: 'dv-ro-text', text: k.text, style: { fontSize: tpx + 'px' } }) : null,
+      cp ? el('div', { class: 'dv-sym', text: glyphe(cp), style: { fontSize: spx + 'px' } }) : null,
+      el('div', { class: 'dv-ro-zustand', text: zt, style: { fontSize: passPx(zt, bb, Math.max(14, rest), Math.round(f.wert * 1.2)) + 'px' } })),
+    el('div', { class: 'dv-ro-tasten' }, taste('chevron-up', bb, th), taste('chevron-down', bb, th)));
+  } else {
+    const th = Math.round(H * 0.32);
+    const tb = (B - 2 * pad - luecke) / 2;
+    const oben = H - 2 * pad - th - luecke;
+    const rest = oben - (k.text ? zeilenHoehe(tpx) : 0);
+    box.append(el('div', { class: 'dv-ro-oben' },
+      k.text ? el('div', { class: 'dv-ro-text', text: k.text, style: { fontSize: tpx + 'px' } }) : null,
+      el('div', { class: 'dv-ro-zustand', text: zt, style: { fontSize: passPx(zt, B - 2 * pad, Math.max(14, rest), Math.round(f.wert * 1.2)) + 'px' } })),
+    el('div', { class: 'dv-ro-tasten neben' }, taste('chevron-up', tb, th), taste('chevron-down', tb, th)));
+  }
+  const teile = [box];
+  if (beispiel) teile.push(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: 'Keine Zustand-Variable – das Display zeigt „–“.' }));
+  return teile;
+}
+
+/** Punkt auf dem Reglerbogen (Winkel in Grad, im Uhrzeigersinn ab 3 Uhr) */
+const bogenPunkt = (cx, cy, r, w) => [cx + r * Math.cos(w * Math.PI / 180), cy + r * Math.sin(w * Math.PI / 180)];
+function bogenPfad(cx, cy, r, w0, w1) {
+  const [x0, y0] = bogenPunkt(cx, cy, r, w0), [x1, y1] = bogenPunkt(cx, cy, r, w1);
+  return `M${x0.toFixed(1)},${y0.toFixed(1)} A${r.toFixed(1)},${r.toFixed(1)} 0 ${w1 - w0 > 180 ? 1 : 0} 1 ${x1.toFixed(1)},${y1.toFixed(1)}`;
+}
+
+/** heizung (3.4): Kacheltext oben, 270°-Bogen min..max mit Akzentfarbe bis Soll, Mitte Soll-Text (st), darunter „Ist …“;
+ *  zu klein für den Bogen: kompakt „Soll …“ groß, „Ist …“ klein. Ohne Paket „–“ */
+function heizungInhalt(k, B, H, f) {
+  const h = (k.optionen && k.optionen.heizung) || heizungStandard();
+  const v = eigenVorschau(k);
+  const { paket: p, beispiel } = v ? { paket: v.paket, beispiel: false } : heizungPaket(h);
+  const kf = v ? v.konfig : {};
+  const ber = Number.isFinite(Number(kf.min)) && Number.isFinite(Number(kf.max)) && Number(kf.max) > Number(kf.min)
+    ? { min: Number(kf.min), max: Number(kf.max), schritt: zahl(kf.schritt, HEIZUNG_STD.schritt) } : heizungBereich(h);
+  const st = p.st || '–';
+  const it = p.it ? 'Ist ' + p.it : '';
+  const box = el('div', { class: 'dv-hz' });
+  const titel = titelZeile(k, f);
+  if (titel) box.append(titel);
+  const th = titel ? Math.round(titelPx(f) * ZEILE_TEXT) + 4 : 0;
+  const innenB = Math.max(10, B - 32), innenH = Math.max(10, H - 16 - th - 8);
+  const flaeche = el('div', { class: 'dv-hz-flaeche', style: { top: (8 + th) + 'px' } });
+  box.append(flaeche);
+  const D = Math.min(innenB, innenH);
+  if (D >= 110) {
+    const sw = Math.round(grenze(D * 0.08, 6, 28));
+    const r = D / 2 - sw / 2 - 2, cx = innenB / 2, cy = innenH / 2;
+    const anteil = Number.isFinite(p.soll) ? grenze((p.soll - ber.min) / (ber.max - ber.min), 0, 1) : null;
+    const svg = sv('svg', { class: 'dv-hz-bogen', width: innenB, height: innenH, viewBox: `0 0 ${innenB} ${innenH}` },
+      sv('path', { d: bogenPfad(cx, cy, r, 135, 405), fill: 'none', stroke: 'currentColor', 'stroke-opacity': 0.18, 'stroke-width': sw, 'stroke-linecap': 'round' }));
+    if (anteil !== null) {
+      const w = 135 + 270 * anteil;
+      if (anteil > 0.002) svg.append(sv('path', { d: bogenPfad(cx, cy, r, 135, w), fill: 'none', stroke: hex(FARBE_AKTIV), 'stroke-width': sw, 'stroke-linecap': 'round' }));
+      const [kx, ky] = bogenPunkt(cx, cy, r, w);
+      svg.append(sv('circle', { cx: kx.toFixed(1), cy: ky.toFixed(1), r: (sw * 0.85).toFixed(1), fill: '#ffffff' }));
+    }
+    const ib = r * 1.3;
+    const spx = passPx(st, ib, r * 0.6, 44);
+    const ipx = it ? passPx(it, ib, r * 0.3, Math.max(14, Math.round(spx * 0.5))) : 0;
+    flaeche.append(svg, el('div', { class: 'dv-hz-mitte' },
+      el('div', { class: 'dv-hz-soll', text: st, style: { fontSize: spx + 'px' } }),
+      it ? el('div', { class: 'dv-hz-ist', text: it, style: { fontSize: ipx + 'px' } }) : null));
+  } else {
+    const s = p.st ? 'Soll ' + p.st : '–';
+    const spx = passPx(s, innenB, innenH * (it ? 0.6 : 1), Math.round(f.wert * 1.2));
+    const ipx = it ? passPx(it, innenB, innenH * 0.4, Math.max(14, Math.round(spx * 0.6))) : 0;
+    flaeche.append(el('div', { class: 'dv-hz-mitte' },
+      el('div', { class: 'dv-hz-soll', text: s, style: { fontSize: spx + 'px' } }),
+      it ? el('div', { class: 'dv-hz-ist', text: it, style: { fontSize: ipx + 'px' } }) : null));
+  }
+  const teile = [box];
+  if (beispiel) teile.push(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: 'Keine Soll-Variable – das Display zeigt „–“.' }));
+  return teile;
+}
+
+/** rollo / heizung / seite */
+function eigenElement(k, breite, hoehe, f) {
+  if (k.typ === 'seite') {
+    // Darstellung wie Taster (4.2): Symbol + Text, Text leer = Name der Zielseite
+    const z = ((k.optionen && k.optionen.seite) || seiteStandard()).ziel;
+    const sd = zustand.seiten[z];
+    const e = kachelElement({ ...k, typ: 'taster', variable: 0, symbol_aktiv: '', optionen: {},
+      text: k.text || (sd ? sd.name : ''), symbol: k.symbol || 'arrow-right' }, breite, hoehe, f, null);
+    if (!sd) e.append(el('div', { class: 'dv-beispiel', text: 'Ziel fehlt', title: 'Zielseite gibt es nicht – Tippen bewirkt nichts.' }));
+    return e;
+  }
+  const bg = k.farbe >= 0 ? k.farbe : FARBE_KACHEL;
+  const e = el('div', { class: 'dv-kachel dv-spezial', style: {
+    width: breite + 'px', height: hoehe + 'px', background: hex(bg), color: textFarbe(bg),
+  } });
+  e.append(...(k.typ === 'rollo' ? rolloInhalt(k, breite, hoehe, f) : heizungInhalt(k, breite, hoehe, f)));
+  return e;
+}
+
 /** Eine Kachel wie auf dem Display (Größe in Display-Pixeln) */
 function kachelElement(k, breite, hoehe, f, wert) {
   if (SPEZIAL.has(k.typ)) return spezialElement(k, breite, hoehe, f);
+  if (EIGEN.has(k.typ)) return eigenElement(k, breite, hoehe, f);
   const o = k.optionen || {};
   const an = !!(wert && wert.an);
   const aktiv = an && (k.typ === 'schalter' || k.typ === 'dimmer');
@@ -1827,6 +2058,9 @@ function seiteVerschieben(i, d) {
     zustand.seiten[j] = t;
     for (const k of zustand.kacheln) {
       if (k.seite === i) k.seite = j; else if (k.seite === j) k.seite = i;
+      // Gehe zu Seite (kacheln-7 4.1): Ziel mitführen
+      const z = k.optionen && k.optionen.seite;
+      if (z) { if (z.ziel === i) z.ziel = j; else if (z.ziel === j) z.ziel = i; }
     }
     ui.seite = j;
   });
@@ -1836,14 +2070,27 @@ function seiteLoeschen(i) {
   if (zustand.seiten.length <= 1) return meldung('Die letzte Seite kann nicht gelöscht werden.', true);
   const n = kachelnAuf(i).length;
   if (n && !confirm(`Seite ${i + 1} „${zustand.seiten[i].name}“ mit ${n} Kachel(n) löschen?`)) return;
+  const ohneZiel = [];
   aendern(() => {
     zustand.kacheln = zustand.kacheln.filter((k) => k.seite !== i);
-    for (const k of zustand.kacheln) if (k.seite > i) k.seite--;
+    zustand.kacheln.forEach((k, nr) => {
+      if (k.seite > i) k.seite--;
+      // Gehe zu Seite (kacheln-7 4.1): Ziel mitführen, gelöschte Zielseite → 0
+      const z = k.optionen && k.optionen.seite;
+      if (!z) return;
+      if (z.ziel === i) {
+        z.ziel = 0;
+        if (k.typ === 'seite') ohneZiel.push(`Kachel ${nr + 1}: Zielseite fehlt`);
+      } else if (z.ziel > i) z.ziel--;
+    });
     zustand.seiten.splice(i, 1);
     if (!gewaehlt()) ui.auswahl = null;
     ui.seite = Math.min(ui.seite, zustand.seiten.length - 1);
     ui.leer = null;
   });
+  if (ohneZiel.length) {
+    meldung(`${ohneZiel.join(' · ')} – Ziel auf Seite 1 „${zustand.seiten[0].name}“ gesetzt.`, 'warnung');
+  }
 }
 
 let offenesMenue = null;
@@ -1940,9 +2187,23 @@ function vorbelegung(o) {
     k.min = zahl(o.min, 0);
     k.max = zahl(o.max, 100);
   };
+  // Rollladen-Profil/Darstellung → rollo; Float-Temperatur mit Aktion → heizung (schnittstelle-kacheln-7.md 5)
+  if (o.objekt !== 'skript' && (art === 'rollo' || /^~Shutter/i.test(String(o.profil || '')))) {
+    k.typ = 'rollo';
+    k.optionen = { rollo: { ...rolloStandard(), zustand: ganz(o.id, 0) } };
+    k.variable = ganz(o.id, 0);   // Modul spiegelt rollo.zustand in kachel.variable
+    if (!k.symbol) k.symbol = 'bars-staggered';
+    return k;
+  }
+  if (art === 'heizung' && o.aktion && (o.vtyp === 2 || o.vtyp === undefined)) {
+    k.typ = 'heizung';
+    k.symbol = '';
+    k.optionen = { heizung: { ...heizungStandard(), soll: ganz(o.id, 0) } };
+    return k;
+  }
   switch (art) {
     case 'licht': case 'schalter': k.typ = 'schalter'; break;
-    case 'dimmer': case 'rollo': k.typ = 'dimmer'; minmax(); break;
+    case 'dimmer': k.typ = 'dimmer'; minmax(); break;
     case 'heizung': k.typ = o.aktion ? 'dimmer' : 'anzeige'; if (o.aktion) minmax(); break;
     case 'skript': k.typ = 'taster'; break;
     default: k.typ = 'anzeige';
@@ -1962,6 +2223,13 @@ const VORLAGEN = [
       { op: '>=', wert: '25', text: '{wert} – warm', farbe: 0xe74c3c, symbol: 'temperature-full' },
       { op: '<', wert: '18', text: '{wert} – kalt', farbe: 0x3498db, symbol: 'temperature-low' },
       { op: '*', wert: '', text: '', farbe: -1, symbol: '' }] } }) },
+  // schnittstelle-kacheln-7.md 1 (eine Vorlage „Dimmer“ gibt es hier nicht – daher hinter den einfachen Kacheln)
+  { name: 'Rollo', info: 'Zustand, Pfeil hoch/runter', symbol: 'bars-staggered',   // in fa_symbole.h vorhanden
+    kachel: () => ({ typ: 'rollo', text: 'Rollo', symbol: 'bars-staggered', optionen: { rollo: rolloStandard() } }) },
+  { name: 'Heizung', info: 'Soll/Ist, Drehregler', symbol: 'temperature-half',
+    kachel: () => ({ typ: 'heizung', text: 'Heizung', optionen: { heizung: heizungStandard() } }) },
+  { name: 'Gehe zu Seite', info: 'Sprung auf andere Seite', symbol: 'arrow-right',
+    kachel: () => ({ typ: 'seite', text: '', symbol: 'arrow-right', optionen: { seite: { ziel: zustand.seiten.length > 1 ? 1 : 0 } } }) },
   { name: 'Anzeige Werte', info: 'bis 4 Werte mit Namen', symbol: 'list',
     kachel: () => ({ typ: 'werte', text: '', b: 2, optionen: { werte: werteStandard() } }) },
   { name: 'Energiefluss', info: 'PV, Netz, Akku, Haus …', symbol: 'bolt',
@@ -2130,15 +2398,21 @@ function zugBewegen(e) {
   const s = zustand.seiten[u.seite];
   const g = rasterGeometrie(s.spalten, s.zeilen);
   const c = zelleBei(g, u.px, u.py);
-  // Bibliotheksvariable über einer Werte-Kachel: erste freie Reihe füllen (kacheln-5 6)
+  // Bibliotheksvariable über einer Werte-Kachel: erste freie Reihe füllen (kacheln-5 6);
+  // über Rollo/Heizung: Zustand bzw. Soll (Soll belegt → Ist) setzen (kacheln-7 5)
   if (zug.art === 'bib' && zug.obj && zug.obj.objekt === 'variable') {
-    const wk = zustand.kacheln.find((x) => x.typ === 'werte' && x.seite === u.seite
+    const wk = zustand.kacheln.find((x) => (x.typ === 'werte' || x.typ === 'rollo' || x.typ === 'heizung') && x.seite === u.seite
       && c.x >= x.x && c.x < x.x + x.b && c.y >= x.y && c.y < x.y + x.h);
     if (wk) {
-      const frei = wk.optionen.werte.reihen.some((x) => !(x.variable > 0));
+      let frei = true, text;
+      if (wk.typ === 'werte') {
+        frei = wk.optionen.werte.reihen.some((x) => !(x.variable > 0));
+        text = frei ? 'Wert hinzufügen' : 'Werte voll';
+      } else if (wk.typ === 'rollo') text = 'Zustand setzen';
+      else text = wk.optionen.heizung && wk.optionen.heizung.soll > 0 ? 'Ist setzen' : 'Soll setzen';
       zug.werteZiel = wk;
       zug.ziel = null;
-      zielMarke(u.seite, { x: wk.x, y: wk.y, b: wk.b, h: wk.h }, frei, frei ? 'Wert hinzufügen' : 'Werte voll');
+      zielMarke(u.seite, { x: wk.x, y: wk.y, b: wk.b, h: wk.h }, frei, text);
       return;
     }
   }
@@ -2198,7 +2472,10 @@ function zugEnde(e, abbruch) {
     return;
   }
   if (!abbruch && z.ablage && ablagen.has(z.ablage)) { ablagen.get(z.ablage)(z.obj); return; }
-  if (!abbruch && z.werteZiel) { werteAblegen(z.werteZiel, z.obj); return; }
+  if (!abbruch && z.werteZiel) {
+    if (z.werteZiel.typ === 'werte') werteAblegen(z.werteZiel, z.obj); else eigenAblegen(z.werteZiel, z.obj);
+    return;
+  }
   const t = z.ziel;
   if (abbruch || !t || !t.ok) {
     if (z.quelle) z.quelle.classList.remove('wird-gezogen');
@@ -2294,7 +2571,8 @@ function platziertZaehlen() {
     const quellen = (k.optionen && k.optionen.energie && k.optionen.energie.quellen) || [];
     const reihen = (k.optionen && k.optionen.diagramm && k.optionen.diagramm.reihen) || [];
     const wr = (k.optionen && k.optionen.werte && k.optionen.werte.reihen) || [];
-    for (const id of [k.variable, k.skript, ...quellen.map((q) => q.variable), ...reihen.map((r) => r.variable), ...wr.map((r) => r.variable)]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
+    for (const id of new Set([k.variable, k.skript, ...quellen.map((q) => q.variable), ...reihen.map((r) => r.variable), ...wr.map((r) => r.variable),
+      ...eigeneIds(k)])) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
   }
   const kopf = zustand.kopf || {};
   for (const id of [kopf.temperatur, kopf.text]) if (id > 0) m.set(id, (m.get(id) || 0) + 1);
@@ -2336,6 +2614,7 @@ function renderVorlagen() {
 /** Bibliotheksobjekt als Display-Kachel (1×1-Optik) in BIB_VORSCHAU Display-Pixeln */
 function bibKachelBild(o, groesse) {
   const k = vorbelegung(o);
+  k._bib = true;
   const w = hat(werte, o.id) ? werte[o.id] : { wert: o.wert, an: o.an };
   const e = kachelElement(k, groesse, groesse, schriftenFuer(3, 3), k.variable > 0 ? w : null);
   e.style.left = '0'; e.style.top = '0';
@@ -2961,6 +3240,136 @@ function werteAblegen(k, o) {
   meldung(`„${o.name || o.id}“ als Wert ${i + 1} eingetragen.`);
 }
 
+// ---------------------------------------------------------------- Rollo / Heizung / Gehe zu Seite (schnittstelle-kacheln-7.md 5)
+/** Objekt-IDs in optionen.rollo / optionen.heizung (nur passend zum Typ) */
+function eigeneIds(k) {
+  const o = k.optionen || {};
+  if (k.typ === 'rollo' && o.rollo) return [o.rollo.zustand, o.rollo.ziel, o.rollo.skript];
+  if (k.typ === 'heizung' && o.heizung) return [o.heizung.soll, o.heizung.ist];
+  return [];
+}
+
+/** Bibliotheksvariable auf Rollo (→ zustand) bzw. Heizung (→ soll, belegt → ist) gezogen */
+function eigenAblegen(k, o) {
+  if (o.objekt !== 'variable') return meldung('Hier passen nur Variablen.', true);
+  const id = ganz(o.id, 0);
+  let wo = '';
+  aendern(() => {
+    if (k.typ === 'rollo') {
+      k.optionen.rollo = { ...(k.optionen.rollo || rolloStandard()), zustand: id };
+      k.variable = id;
+      wo = 'Zustand';
+    } else {
+      const h = k.optionen.heizung = k.optionen.heizung || heizungStandard();
+      if (h.soll > 0 && h.soll !== id) { h.ist = id; wo = 'Ist'; } else { h.soll = id; wo = 'Soll'; }
+    }
+    if (!k.text) k.text = String(o.name || '').slice(0, MAX_TEXT);
+    ui.auswahl = k._uid;
+  });
+  werteHolen();
+  meldung(`„${o.name || o.id}“ als ${wo} eingetragen.`);
+}
+
+/** Typwechsel: Kachel-Variable ↔ rollo.zustand / heizung.soll übertragen (Rollo/Heizung haben keine Kachel-Variable) */
+function typVariableUebertragen(k, alt) {
+  const o = k.optionen;
+  const feldVon = (t) => (t === 'rollo' ? [o.rollo, 'zustand'] : t === 'heizung' ? [o.heizung, 'soll'] : null);
+  const neu = feldVon(k.typ), vorher = feldVon(alt);
+  if (neu && neu[0] && k.variable > 0) {
+    if (!(neu[0][neu[1]] > 0)) neu[0][neu[1]] = k.variable;
+    k.variable = k.typ === 'rollo' ? neu[0][neu[1]] : 0;   // Rollo: Modul spiegelt zustand in variable
+  } else if (!EIGEN.has(k.typ) && !SPEZIAL.has(k.typ) && vorher && vorher[0] && !(k.variable > 0) && vorher[0][vorher[1]] > 0) {
+    k.variable = vorher[0][vorher[1]];
+  }
+  if (k.typ === 'rollo' && o.rollo) k.variable = o.rollo.zustand;
+}
+
+/** Zahlenfeld, leer = 0 (= automatisch) */
+function autoZahl(wert, platzhalter, onwert) {
+  return el('input', { type: 'number', step: 'any', value: wert ? String(wert) : '', placeholder: platzhalter, style: { width: '100%' },
+    onchange: (e) => {
+      const t = e.target.value.trim();
+      const v = t === '' ? 0 : zahl(t.replace(',', '.'), NaN);
+      if (!Number.isFinite(v)) { e.target.value = wert ? String(wert) : ''; return; }
+      onwert(v);
+    } });
+}
+
+function rolloAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Rollo' }));
+  const r = k.optionen.rollo || rolloStandard();
+  const setz = (fn, gruppe, extra = ['einst']) => kachelSetzen(k, () => { fn(k.optionen.rollo = k.optionen.rollo || rolloStandard()); }, gruppe, extra);
+  const wahl = (feldName) => (id, o) => {
+    aendern(() => {
+      const x = k.optionen.rollo = k.optionen.rollo || rolloStandard();
+      x[feldName] = id;
+      if (feldName === 'zustand') k.variable = id;   // wie Modul gespiegelt
+      if (o && feldName === 'zustand' && !k.text) k.text = String(o.name || '').slice(0, MAX_TEXT);
+    });
+    werteHolen();
+  };
+  c.append(feld('Zustand (Anzeige)', variablenFeld(r.zustand, wahl('zustand'))));
+  if (!(r.zustand > 0)) c.append(el('div', { class: 'feld-warnung', text: 'Ohne Zustand-Variable zeigt das Display „–“.' }));
+  c.append(feld('Skript (optional, statt Variable)', objektwahl(r.skript, 'skript', (id) => aendern(() => {
+    (k.optionen.rollo = k.optionen.rollo || rolloStandard()).skript = id;
+  }))));
+  if (r.skript > 0) {
+    c.append(el('p', { class: 'einst-hinweis klein', text: 'Das Skript bekommt $_IPS[\'VALUE\'] = „hoch“ oder „runter“, dazu SENDER = „Wanddisplay“ und KACHEL = Kachel-ID.' }));
+  } else {
+    c.append(feld('Ziel-Variable (leer = Zustand-Variable)', variablenFeld(r.ziel, wahl('ziel'))));
+    const txt = (name, f) => feld(name, el('input', { type: 'text', value: r[f], maxlength: String(MAX_TEXT), spellcheck: false, style: { width: '100%' },
+      oninput: (e) => setz((x) => { x[f] = e.target.value.slice(0, MAX_TEXT); }, 'ro' + f, []) }));
+    c.append(el('div', { class: 'einst-reihe' }, txt('Wert für „hoch“', 'hoch'), txt('Wert für „runter“', 'runter')));
+    c.append(el('p', { class: 'einst-hinweis klein', text: 'Wird per RequestAction gesetzt und passend zum Variablentyp umgewandelt (bool: true/1, Zahl mit Komma oder Punkt, Text). Standard: hoch = 0, runter = 100 (Rollladen-Darstellung: 0 % = offen).' }));
+    const zid = r.ziel > 0 ? r.ziel : r.zustand;
+    const o = zid > 0 ? bibIndex.get(zid) : null;
+    if (zid > 0 && o && o.aktion === false) {
+      c.append(el('div', { class: 'feld-warnung', text: `${r.ziel > 0 ? 'Ziel' : 'Zustand'}-Variable hat keine Aktion – die Pfeile erscheinen ausgegraut. Ziel-Variable mit Aktion oder ein Skript wählen.` }));
+    }
+  }
+}
+
+function heizungAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Heizung' }));
+  const h = k.optionen.heizung || heizungStandard();
+  const setz = (fn) => kachelSetzen(k, () => { fn(k.optionen.heizung = k.optionen.heizung || heizungStandard()); }, null, ['einst']);
+  const wahl = (feldName) => (id, o) => {
+    aendern(() => {
+      const x = k.optionen.heizung = k.optionen.heizung || heizungStandard();
+      x[feldName] = id;
+      if (o && feldName === 'soll' && !k.text) k.text = String(o.name || '').slice(0, MAX_TEXT);
+    });
+    werteHolen();
+  };
+  const zahlVar = (x) => x.vtyp === 1 || x.vtyp === 2;
+  c.append(feld('Soll (Float-Variable mit Aktion)', variablenFeld(h.soll, wahl('soll'), zahlVar, ['soll', 'temperatur'])));
+  const so = h.soll > 0 ? bibIndex.get(h.soll) : null;
+  if (!(h.soll > 0)) c.append(el('div', { class: 'feld-warnung', text: 'Ohne Soll-Variable zeigt das Display „–“ und ist nicht bedienbar.' }));
+  else if (so && so.aktion === false) c.append(el('div', { class: 'feld-warnung', text: 'Soll-Variable hat keine Aktion – der Regler ist nicht bedienbar.' }));
+  else if (so && so.vtyp !== 2) c.append(el('div', { class: 'feld-warnung', text: 'Soll-Variable ist keine Float-Variable.' }));
+  c.append(feld('Ist (optional, nur Anzeige)', variablenFeld(h.ist, wahl('ist'), zahlVar, ['ist', 'temperatur'])));
+  const ber = heizungBereich({ ...h, min: 0, max: 0, schritt: 0 });
+  c.append(el('div', { class: 'einst-reihe' },
+    feld('Min', autoZahl(h.min, dez(ber.min, ber.min % 1 ? 1 : 0), (v) => setz((x) => { x.min = v; }))),
+    feld('Max', autoZahl(h.max, dez(ber.max, ber.max % 1 ? 1 : 0), (v) => setz((x) => { x.max = v; }))),
+    feld('Schritt', autoZahl(h.schritt, dez(ber.schritt, ber.schritt % 1 ? 1 : 0), (v) => setz((x) => { x.schritt = Math.max(0, v); })))));
+  if (h.min && h.max && h.max <= h.min) c.append(el('div', { class: 'feld-fehler', text: 'Max muss größer als Min sein.' }));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Leer = aus Profil/Darstellung der Soll-Variable, sonst 5 / 30 / 0,5. Ab 2 × 2 (kürzere Seite ≥ 260 px) ist der Regler direkt auf der Kachel bedienbar, kleiner öffnet Tippen eine Vollbild-Karte mit Regler und −/+.' }));
+}
+
+function seiteAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Seite' }));
+  const z = (k.optionen.seite || seiteStandard()).ziel;
+  const wahl = el('select', { onchange: (e) => kachelSetzen(k, () => {
+    (k.optionen.seite = k.optionen.seite || seiteStandard()).ziel = ganz(e.target.value, 0);
+  }, null, ['einst']) }, zustand.seiten.map((sd, i) => el('option', { value: String(i), text: `${i + 1}: ${sd.name}`, selected: i === z })));
+  if (!zustand.seiten[z]) wahl.append(el('option', { value: String(z), text: `${z + 1}: (fehlt)`, selected: true }));
+  c.append(feld('Zielseite', wahl));
+  if (!zustand.seiten[z]) c.append(el('div', { class: 'feld-warnung', text: 'Zielseite fehlt – Tippen bewirkt auf dem Display nichts.' }));
+  else if (z === k.seite) c.append(el('div', { class: 'feld-warnung', text: 'Die Zielseite ist die Seite der Kachel selbst.' }));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Beschriftung leer = Name der Zielseite. Beim Verschieben oder Löschen von Seiten wird das Ziel mitgeführt.' }));
+}
+
 function kameraAbschnitt(c, k) {
   c.append(el('div', { class: 'einst-abschnitt', text: 'Kamera' }));
   const cam = k.optionen.kamera;
@@ -3139,24 +3548,29 @@ function renderEinstellungen() {
   c.append(feld('Typ', el('div', { class: 'typ-wahl' }, TYPEN.map(([id, name]) => el('button', {
     class: k.typ === id ? 'aktiv' : '', text: name,
     onclick: () => aendern(() => {
+      const alt = k.typ;
       k.typ = id;
       typOptionen(k);
+      typVariableUebertragen(k, alt);
     }),
   })))));
   const spezial = SPEZIAL.has(k.typ);
-  const ohneVariable = spezial || k.typ === 'spotify_fav';
+  const eigen = EIGEN.has(k.typ);
+  const ohneVariable = spezial || eigen || k.typ === 'spotify_fav';
 
   // Beschriftung (Spotify-Kachel zeigt keine Überschrift)
   if (k.typ !== 'spotify') {
     const zaehler = el('div', { class: 'zaehler', text: `${k.text.length}/${MAX_TEXT}` });
+    const zs = k.typ === 'seite' ? zustand.seiten[((k.optionen.seite || {}).ziel) || 0] : null;
     c.append(feld(spezial ? 'Überschrift' : 'Beschriftung', el('input', {
       type: 'text', value: k.text, maxlength: String(MAX_TEXT),
+      placeholder: zs ? `leer = „${zs.name}“` : '',
       oninput: (e) => { zaehler.textContent = `${e.target.value.length}/${MAX_TEXT}`; kachelSetzen(k, () => { k.text = e.target.value.slice(0, MAX_TEXT); }, 'text'); },
     }), zaehler));
   }
 
   // Zeile 2
-  if (!spezial) {
+  if (!spezial && !eigen) {
     const z2 = k.optionen.zeile2 || '';
     const zaehler2 = el('div', { class: 'zaehler', text: `${z2.length}/${MAX_TEXT}` });
     c.append(feld('Zeile 2 (klein unter der Beschriftung)', el('input', {
@@ -3196,10 +3610,15 @@ function renderEinstellungen() {
   }
 
   // Symbole und Farben
-  if (spezial) {
+  if (spezial || k.typ === 'heizung') {
     c.append(el('div', { class: 'einst-reihe' },
       farbFeld('Hintergrund', k.farbe, FARBE_KACHEL, (v) => kachelSetzen(k, () => { k.farbe = v; }, 'farbe')),
       el('div')));
+  } else if (eigen) {
+    // Rollo / Gehe zu Seite: ein Symbol (leer = Standard), Hintergrund
+    c.append(el('div', { class: 'einst-reihe' },
+      symbolFeld(`Symbol (leer = ${k.typ === 'rollo' ? 'bars-staggered' : 'arrow-right'})`, k.symbol, (n) => aendern(() => { k.symbol = n; })),
+      farbFeld('Hintergrund', k.farbe, FARBE_KACHEL, (v) => kachelSetzen(k, () => { k.farbe = v; }, 'farbe'))));
   } else {
     c.append(el('div', { class: 'einst-reihe' },
       symbolFeld('Symbol', k.symbol, (n) => aendern(() => { k.symbol = n; })),
@@ -3234,6 +3653,9 @@ function renderEinstellungen() {
   if (k.typ === 'kamera') kameraAbschnitt(c, k);
   if (k.typ === 'spotify' || k.typ === 'spotify_fav') spotifyAbschnitt(c, k);
   if (k.typ === 'werte') werteAbschnitt(c, k);
+  if (k.typ === 'rollo') rolloAbschnitt(c, k);
+  if (k.typ === 'heizung') heizungAbschnitt(c, k);
+  if (k.typ === 'seite') seiteAbschnitt(c, k);
 
   // Position und Größe
   c.append(el('div', { class: 'einst-abschnitt', text: 'Position und Größe' }));
@@ -3378,6 +3800,205 @@ function symbolRaster() {
     : treffer.length > max ? `${treffer.length} Treffer, die ersten ${max} angezeigt – Suche verfeinern.` : `${treffer.length} Symbol(e)`;
 }
 
+// ================================================================ Firmware-Dialog (schnittstelle-firmware-update.md 4.5, 5)
+const FW_INTERVALL = 3000;
+const FW_MODELL = { lcd4b: '4 Zoll', lcd5: '5 Zoll', lcd7: '7 Zoll', lcd8: '8 Zoll', lcd10: '10,1 Zoll' };
+let fwDaten = null;       // letzte Antwort von api=firmware
+let fwTimer = 0;
+let fwLaedt = false;
+let fwUpload = null;      // laufender XMLHttpRequest
+const fwBelegt = new Set();   // Display-IDs mit gerade gesendetem Auftrag
+
+const fwOffen = () => !$('#firmwareDialog').hidden;
+const fwModellText = (m) => (m ? `${m}${FW_MODELL[m] ? ' (' + FW_MODELL[m] + ')' : ''}` : '–');
+function fwGroesse(b) {
+  const n = zahl(b, 0);
+  return n >= 1048576 ? dez(n / 1048576, 2) + ' MB' : dez(n / 1024, 0) + ' KB';
+}
+
+function firmwareDialogOeffnen() {
+  $('#firmwareDialog').hidden = false;
+  if (!fwDaten) $('#fwFuss').textContent = 'Wird geladen …';
+  firmwareHolen();
+  clearInterval(fwTimer);
+  fwTimer = setInterval(firmwareHolen, FW_INTERVALL);
+  $('#fwWaehlen').focus();
+}
+function firmwareDialogSchliessen() {
+  $('#firmwareDialog').hidden = true;
+  clearInterval(fwTimer);
+  fwTimer = 0;
+}
+
+async function firmwareHolen() {
+  if (fwLaedt || !fwOffen()) return;
+  fwLaedt = true;
+  try {
+    const d = await holeJson('?api=firmware');
+    fwDaten = {
+      ordner: String(d.ordner == null ? '' : d.ordner),
+      dateien: (Array.isArray(d.dateien) ? d.dateien : []).filter(istObjekt),
+      displays: (Array.isArray(d.displays) ? d.displays : []).filter(istObjekt),
+    };
+    firmwareRender();
+    $('#fwFuss').textContent = `Stand ${new Date().toLocaleTimeString('de-DE')} · wird alle ${FW_INTERVALL / 1000} s aktualisiert`;
+  } catch (e) {
+    $('#fwFuss').textContent = 'Firmware-Daten konnten nicht geladen werden: ' + e.message;
+  } finally {
+    fwLaedt = false;
+  }
+}
+
+/** Datei (Firmware im Ordner) zum Modell eines Displays */
+function fwDateiZu(modell) {
+  return fwDaten ? fwDaten.dateien.find((f) => String(f.modell) === String(modell)) : null;
+}
+
+function firmwareRender() {
+  if (!fwDaten) return;
+  const { dateien, displays, ordner } = fwDaten;
+  // Dateien
+  const df = $('#fwDateien');
+  df.replaceChildren(dateien.length
+    ? el('table', { class: 'fw-tabelle' },
+      el('thead', {}, el('tr', {}, el('th', { text: 'Modell' }), el('th', { text: 'Datei' }), el('th', { text: 'Version' }),
+        el('th', { text: 'Datum' }), el('th', { class: 'fw-zahl', text: 'Größe' }))),
+      el('tbody', {}, dateien.map((f) => el('tr', {},
+        el('td', { text: fwModellText(f.modell) }),
+        el('td', { text: String(f.datei || '') }),
+        el('td', {}, el('span', { class: 'fw-version', text: String(f.version || '–') })),
+        el('td', { text: [f.datum, f.zeit].filter(Boolean).join(' ') || '–' }),
+        el('td', { class: 'fw-zahl', text: fwGroesse(f.groesse) })))))
+    : el('div', { class: 'fw-leer', text: 'Noch keine Firmware im Ordner. Eine .bin aus dem Build (z. B. build/wanddisplay.bin) hochladen.' }));
+  $('#fwOrdner').textContent = ordner ? 'Ordner: ' + ordner : '';
+  // Displays
+  let offen = 0;
+  const zeilen = displays.map((d) => {
+    const datei = fwDateiZu(d.modell);
+    const online = d.online !== false;
+    const zust = String(d.zustand || '');
+    const laeuft = zust === 'start' || zust === 'laedt' || fwBelegt.has(d.id);
+    const neu = !!(datei && datei.version && datei.version !== d.version);
+    if (neu && online && !laeuft) offen++;
+    const prozent = grenze(ganz(d.prozent, 0), 0, 100);
+    const zustand = el('div', { class: 'fw-zustand' + (zust === 'fehler' ? ' fehler' : zust === 'fertig' ? ' fertig' : '') },
+      el('span', { text: (online ? (String(d.text || '') || '–') : 'offline' + (d.text ? ' · ' + d.text : ''))
+        + (zust === 'laedt' ? ` (${prozent} %)` : '') }),
+      zust === 'laedt' || zust === 'start'
+        ? el('div', { class: 'fw-balken', title: prozent + ' %' }, el('div', { class: 'fw-balken-fuell', style: { width: prozent + '%' } }))
+        : null);
+    let titel = '';
+    if (!online) titel = 'Display offline';
+    else if (!datei) titel = `Keine Firmware für ${d.modell || 'dieses Modell'} im Ordner`;
+    else if (laeuft) titel = 'Update läuft';
+    const knopf = el('button', {
+      class: 'knopf knopf-klein' + (neu ? ' knopf-primaer' : ''),
+      text: neu || !datei ? 'Aktualisieren' : 'Erneut',
+      title: titel || (neu ? `Auf ${datei.version} aktualisieren` : `Version ${datei.version} erneut installieren`),
+      disabled: !online || !datei || laeuft,
+      onclick: () => firmwareStarten({ id: d.id, erzwingen: !neu }, d),
+    });
+    return el('tr', { class: online ? '' : 'fw-offline' },
+      el('td', { text: String(d.name || ('#' + d.id)) }),
+      el('td', { text: fwModellText(d.modell) }),
+      el('td', {}, el('span', { class: 'fw-version', text: String(d.version || '–') })),
+      el('td', {}, el('span', { class: 'fw-version' + (neu ? ' neu' : ''), text: datei ? String(datei.version || '–') : 'keine Datei' })),
+      el('td', {}, zustand),
+      el('td', { class: 'fw-aktion' }, knopf));
+  });
+  $('#fwDisplays').replaceChildren(displays.length
+    ? el('table', { class: 'fw-tabelle' },
+      el('thead', {}, el('tr', {}, el('th', { text: 'Name' }), el('th', { text: 'Modell' }), el('th', { text: 'Installiert' }),
+        el('th', { text: 'Verfügbar' }), el('th', { text: 'Zustand' }), el('th', {}))),
+      el('tbody', {}, zeilen))
+    : el('div', { class: 'fw-leer', text: 'Keine Display-Instanzen gefunden.' }));
+  const alle = $('#fwAlle');
+  alle.disabled = !offen;
+  alle.title = offen ? `${offen} Display(s) mit anderer Version nacheinander aktualisieren` : 'Alle Displays sind aktuell (oder offline)';
+}
+
+async function firmwareStarten(auftrag, d) {
+  if (d) fwBelegt.add(d.id);
+  firmwareRender();
+  try {
+    const r = await holeJson('?api=firmware_starten', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(auftrag),
+    });
+    meldung(String(r.text || (r.ok ? 'Update gestartet' : 'Update nicht gestartet')), r.ok ? false : 'warnung');
+  } catch (e) {
+    meldung('Update konnte nicht gestartet werden: ' + e.message, true);
+  } finally {
+    if (d) fwBelegt.delete(d.id);
+    await firmwareHolen();
+    firmwareRender();
+  }
+}
+
+function firmwareHochladen(datei) {
+  if (!datei || fwUpload) return;
+  const box = $('#fwUpload');
+  const balken = $('#fwUploadBalken');
+  const proz = $('#fwUploadProzent');
+  const fertig = (text, fehler) => {
+    fwUpload = null;
+    $('#fwWaehlen').disabled = false;
+    box.classList.toggle('fehler', !!fehler);
+    proz.textContent = text;
+    if (!fehler) balken.style.width = '100%';
+  };
+  if (!/\.bin$/i.test(datei.name)) {
+    box.hidden = false;
+    $('#fwUploadName').textContent = datei.name;
+    balken.style.width = '0';
+    fertig('Nur .bin-Dateien', true);
+    return;
+  }
+  box.hidden = false;
+  box.classList.remove('fehler');
+  $('#fwUploadName').textContent = `${datei.name} (${fwGroesse(datei.size)})`;
+  proz.textContent = '0 %';
+  balken.style.width = '0';
+  $('#fwWaehlen').disabled = true;
+  const x = new XMLHttpRequest();
+  fwUpload = x;
+  x.open('POST', API + '?api=firmware_hochladen');
+  x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    const p = Math.round((e.loaded / e.total) * 100);
+    balken.style.width = p + '%';
+    proz.textContent = p < 100 ? p + ' %' : 'wird geprüft …';
+  };
+  x.onload = () => {
+    let d = null;
+    try { d = JSON.parse(x.responseText); } catch (_) { /* kein JSON */ }
+    if (x.status >= 200 && x.status < 300 && d && d.ok) {
+      fertig(`Gespeichert: ${d.datei} · ${fwModellText(d.modell)} · Version ${d.version}`, false);
+      meldung(`Firmware ${d.version} für ${d.modell} gespeichert.`);
+      firmwareHolen();
+    } else {
+      const f = (d && (d.fehler || d.error || d.text)) || `HTTP ${x.status} ${x.statusText}`;
+      fertig('Fehler: ' + f, true);
+      meldung('Hochladen fehlgeschlagen: ' + f, true);
+    }
+  };
+  x.onerror = () => { fertig('Fehler: Verbindung abgebrochen', true); meldung('Hochladen fehlgeschlagen: Verbindung abgebrochen', true); };
+  x.send(datei);
+}
+
+function firmwareEreignisse() {
+  $('#btnFirmware').addEventListener('click', firmwareDialogOeffnen);
+  $('#firmwareZu').addEventListener('click', firmwareDialogSchliessen);
+  $('#firmwareDialog').addEventListener('pointerdown', (e) => { if (e.target.id === 'firmwareDialog') firmwareDialogSchliessen(); });
+  $('#fwWaehlen').addEventListener('click', () => $('#fwDatei').click());
+  $('#fwDatei').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    firmwareHochladen(f);
+  });
+  $('#fwAlle').addEventListener('click', () => firmwareStarten({ alle: true }, null));
+}
+
 // ================================================================ API
 async function holeJson(query, opt) {
   const r = await fetch(API + query, { cache: 'no-store', credentials: 'same-origin', ...opt });
@@ -3436,6 +4057,7 @@ async function werteHolen() {
     ...zustand.kacheln.map((k) => k.variable),
     ...zustand.kacheln.flatMap((k) => ((k.optionen && k.optionen.diagramm && k.optionen.diagramm.reihen) || []).map((r) => r.variable)),
     ...zustand.kacheln.flatMap((k) => ((k.optionen && k.optionen.werte && k.optionen.werte.reihen) || []).map((r) => r.variable)),
+    ...zustand.kacheln.flatMap(eigeneIds),
     kopf.temperatur, kopf.text,
   ].filter((v) => v > 0)));
   if (!ids.length) return;
@@ -3532,6 +4154,10 @@ function tastatur(e) {
     if (e.key === 'Escape') symbolDialogSchliessen();
     return;
   }
+  if (fwOffen()) {
+    if (e.key === 'Escape') firmwareDialogSchliessen();
+    return;
+  }
   const t = e.target;
   const imFeld = t && t.closest && (t.closest('input, select, textarea') || t.isContentEditable);
   const strg = e.ctrlKey || e.metaKey;
@@ -3574,6 +4200,7 @@ function ereignisse() {
   });
   seitenEreignisse();
   bibEreignisse();
+  firmwareEreignisse();
 
   document.addEventListener('pointermove', (e) => {
     if (!zug || e.pointerId !== zug.id) return;
