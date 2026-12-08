@@ -281,7 +281,7 @@ static lv_obj_t *taste_neu(lv_obj_t *eltern, const char *sym, const lv_font_t *f
     lv_label_set_text(l, sym);
     lv_obj_add_flag(l, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(l, LV_OBJ_FLAG_SCROLL_ON_FOCUS | LV_OBJ_FLAG_CLICK_FOCUSABLE);
-    lv_obj_set_ext_click_area(l, zeile(f) / 3 + 6);
+    lv_obj_set_ext_click_area(l, zeile(f) / 2 + 10);
     lv_obj_set_style_opa(l, LV_OPA_60, LV_STATE_PRESSED);
     lv_obj_set_style_opa(l, LV_OPA_30, LV_STATE_DISABLED);
     lv_obj_add_event_cb(l, cb, LV_EVENT_CLICKED, nutzer);
@@ -660,13 +660,14 @@ static void layout_quer(spotify_t *sp, int32_t w, int32_t h)
     int32_t x0 = c ? c + 10 : 0;
     int32_t rb = w - x0;
 
-    int ft = text_stufe(h / 5), fa = text_kleiner(ft), fs = sym_stufe(h * 2 / 7);
+    int ft = text_stufe(h / 5), fa = text_kleiner(ft), fs = sym_stufe(h * 2 / 5);
     const int32_t bh = 4, luft = 2;
     for (int i = 0; i < 12; i++) {
         int32_t bedarf = zeile(schrift_text(ft)) + zeile(schrift_text(fa)) + zeile(schrift_symbol(fs)) + bh + 3 * luft;
         if (bedarf <= h) break;
-        if (fs > SYM_STUFEN[4]) fs = sym_kleiner(fs);
-        else if (ft > 14) { ft = text_kleiner(ft); fa = text_kleiner(ft); }
+        /* Tasten haben Vorrang: zuerst den Text verkleinern */
+        if (ft > 16) { ft = text_kleiner(ft); fa = text_kleiner(ft); }
+        else if (fs > SYM_STUFEN[4]) fs = sym_kleiner(fs);
         else break;
     }
     const lv_font_t *f_t = schrift_text(ft), *f_a = schrift_text(fa), *f_s = schrift_symbol(fs);
@@ -701,7 +702,7 @@ static void layout_quer(spotify_t *sp, int32_t w, int32_t h)
 /* h >= 2: Cover oben mittig, darunter Titel, Interpret, Balken, Tasten */
 static void layout_hoch(spotify_t *sp, int32_t w, int32_t h)
 {
-    int ft = text_stufe(w / 11), fa, fs = sym_stufe(w / 6);
+    int ft = text_stufe(w / 11), fa, fs = sym_stufe(w / 5);
     if (ft > 32) ft = 32;
     fa = text_kleiner(ft);
     const int32_t bh = 6, luft = 6;
@@ -709,7 +710,9 @@ static void layout_hoch(spotify_t *sp, int32_t w, int32_t h)
     for (int i = 0; i < 12; i++) {
         text_h = zeile(schrift_text(ft)) + zeile(schrift_text(fa)) + bh + zeile(schrift_symbol(fs)) + 4 * luft;
         if (text_h <= h * 3 / 5 || (ft <= 14 && fs <= SYM_STUFEN[4])) break;
-        if (fs > 30) fs = sym_kleiner(fs);
+        /* Tasten haben Vorrang (mind. 44 px), das Cover wird kleiner */
+        if (ft > 18) { ft = text_kleiner(ft); fa = text_kleiner(ft); }
+        else if (fs > 44) fs = sym_kleiner(fs);
         else if (ft > 14) { ft = text_kleiner(ft); fa = text_kleiner(ft); }
         else fs = sym_kleiner(fs);
     }
@@ -745,7 +748,7 @@ static void layout_hoch(spotify_t *sp, int32_t w, int32_t h)
     y += bh + luft;
     tasten_neu(sp, sp->spiel, f_s);
     int32_t d = w / 3;
-    if (d > zeile(f_s) * 2) d = zeile(f_s) * 2;
+    if (d > zeile(f_s) * 5 / 2) d = zeile(f_s) * 5 / 2;
     tasten_setzen(sp, w / 2, y, d, zeile(f_s));
 
     aus_bauen(sp, w, h, f_t, f_a);

@@ -1289,7 +1289,8 @@ function spotifyInhalt(k, p, B, H, f, echt) {
   const quer = k.h === 1;
   const tpx = grenze(Math.round(f.wert * 0.8), 14, 34);
   const apx = grenze(Math.round(tpx * 0.8), 12, 28);
-  const kpx = grenze(Math.round(f.sym * 0.5), 18, 48);
+  // Tasten gross (wie Firmware: quer ~2/5 der Hoehe, hoch ~1/5 der Breite)
+  const kpx = grenze(Math.round(k.h === 1 ? H * 0.3 : B * 0.16), 16, 96);
   const dis = new Set(Array.isArray(p.dis) ? p.dis.map(String) : []);
   const logo = symbolCode('spotify') || symbolCode('music');
   const titel = el('div', { class: 'dv-sp-titel', style: { fontSize: tpx + 'px' } },
@@ -1302,7 +1303,7 @@ function spotifyInhalt(k, p, B, H, f, echt) {
   const spielt = p.s === 'play';
   const tasten = aus
     ? el('div', { class: 'dv-sp-tasten' }, el('span', { class: 'dv-sp-geraet', text: 'Gerät wählen', style: { fontSize: apx + 'px' } }))
-    : el('div', { class: 'dv-sp-tasten' }, taste('backward-step', dis.has('prev')),
+    : el('div', { class: 'dv-sp-tasten', style: { gap: Math.round(kpx * 0.9) + 'px' } }, taste('backward-step', dis.has('prev')),
       taste(spielt ? 'pause' : 'play', dis.has(spielt ? 'pause' : 'play')), taste('forward-step', dis.has('next')));
   const len = Math.max(0, zahl(p.len, 0));
   const jetzt = Date.now() / 1000;
