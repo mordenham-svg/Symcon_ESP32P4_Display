@@ -5,7 +5,7 @@
  *  - Kacheltypen: schalter, anzeige, taster, dimmer, frei, kalender,
  *    energie (ui_energie.c), balken/linie (ui_diagramm.c), kamera (ui_kamera.c),
  *    spotify (ui_spotify.c), spotify_fav (wie taster), werte (bis 4 Werte,
- *    docs/schnittstelle-kacheln-5.md);
+ *    docs/schnittstelle-kacheln-5.md), wetter (ui_wetter.c, docs/schnittstelle-kacheln-6.md);
  *    unbekannte Typen wie anzeige
  *  - Kacheln koennen mehrere Zellen ueberspannen (b, h)
  *  - optional: Zeile 2 (z2), Inline-Trend (trend), Farbe/Symbol aus Zustandsregeln
@@ -21,6 +21,7 @@
 #include "ui_diagramm.h"
 #include "ui_kamera.h"
 #include "ui_spotify.h"
+#include "ui_wetter.h"
 #include "board.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
@@ -57,6 +58,7 @@ typedef enum {
     KT_SPOTIFY,     /* "spotify", Inhalt in ui_spotify.c */
     KT_SPOTIFY_FAV, /* "spotify_fav": wie taster (aktion "1"), "an" = Favorit spielt */
     KT_WERTE,       /* "werte": bis 4 Werte mit Namen aus <topic>/werte/<id> */
+    KT_WETTER,      /* "wetter": jetzt + Vorhersage aus <topic>/wetter/<id>, Inhalt in ui_wetter.c */
 } kachel_typ_t;
 
 /* Werte-Kachel: hoechstens 4 Reihen, Text je Wert wie von Symcon formatiert */
@@ -64,7 +66,8 @@ typedef enum {
 #define WERTE_TXT 64
 
 /* Typen, deren Inhalt ein eigenes Modul nach dem Layout erzeugt */
-#define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA || (t) == KT_SPOTIFY)
+#define INHALT_MODUL(t) ((t) == KT_ENERGIE || (t) == KT_DIAGRAMM || (t) == KT_KAMERA || (t) == KT_SPOTIFY \
+                         || (t) == KT_WETTER)
 
 /* Inline-Trend: 48 Werte 0..1000 aus <topic>/trend/<id> */
 #define TREND_N 48
@@ -83,7 +86,7 @@ typedef struct {
     lv_obj_t *trend_linie;  /* NULL = kein Trend */
     trend_t  *trend;        /* malloc, beim Neuaufbau freigeben */
     lv_obj_t *kal_box;      /* Kalender: Liste der Termine */
-    void     *griff;        /* aus ui_energie/_diagramm/_kamera_erzeugen() */
+    void     *griff;        /* aus ui_energie/_diagramm/_kamera/_spotify/_wetter_erzeugen() */
     lv_obj_t *werte_lbl[WERTE_MAX]; /* Werte: Label je belegter Reihe */
     uint8_t   werte_n;      /* Werte: Anzahl belegter Reihen (0..4) */
     const cJSON *cfg;       /* nur waehrend des Aufbaus gueltig */
@@ -117,6 +120,9 @@ typedef struct {
     uint8_t n;          /* Anzahl empfangener Werte */
 } werte_txt_t;
 static werte_txt_t *s_werte_txt[MAX_ID];
+/* letztes Paket je Wetter-Kachel (Kopie, aus demselben Grund wie oben; das Modul
+ * sendet unveraenderte Pakete nicht erneut) */
+static cJSON *s_wetter_paket[MAX_ID];
 /* Kopfzeile rechts: Temperatur, Text, Datum, Uhrzeit, WLAN (eine je Seite + Wartebildschirm) */
 typedef struct {
     lv_obj_t *temp, *text, *datum, *zeit, *wlan;
@@ -1038,12 +1044,14 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
            : strcmp(typ, "spotify") == 0  ? KT_SPOTIFY
            : strcmp(typ, "spotify_fav") == 0 ? KT_SPOTIFY_FAV
            : strcmp(typ, "werte") == 0    ? KT_WERTE
+           : strcmp(typ, "wetter") == 0   ? KT_WETTER
            : KT_ANZEIGE;   /* "anzeige" und unbekannte Typen: nur anzeigen */
     k->tap      = cJSON_IsTrue(cJSON_GetObjectItem(kj, "tap"));
     if (k->typ == KT_ENERGIE) {
         k->tap = cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "energie"), "umschalten"));
-    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA || k->typ == KT_SPOTIFY || k->typ == KT_WERTE) {
-        k->tap = false;   /* Diagramm/Werte: kein Tippen; Kamera/Spotify: Vollbild im eigenen Modul */
+    } else if (k->typ == KT_DIAGRAMM || k->typ == KT_KAMERA || k->typ == KT_SPOTIFY || k->typ == KT_WERTE
+               || k->typ == KT_WETTER) {
+        k->tap = false;   /* Diagramm/Werte/Wetter: kein Tippen; Kamera/Spotify: Vollbild im eigenen Modul */
     }
     k->cfg      = kj;
     int b = zahl(kj, "b", 1), h = zahl(kj, "h", 1);
@@ -1587,6 +1595,7 @@ void ui_konfig_uebernehmen(const char *json)
         case KT_DIAGRAMM: ui_diagramm_freigeben(k->griff); break;
         case KT_KAMERA:   ui_kamera_freigeben(k->griff);   break;
         case KT_SPOTIFY:  ui_spotify_freigeben(k->griff);  break;
+        case KT_WETTER:   ui_wetter_freigeben(k->griff);   break;
         default:          break;
         }
         k->griff = NULL;
@@ -1712,7 +1721,7 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_center(l);
     }
 
-    /* Energie-, Diagramm-, Kamera-, Spotify- und Werte-Kacheln: erst jetzt (einmal Layout
+    /* Energie-, Diagramm-, Kamera-, Spotify-, Wetter- und Werte-Kacheln: erst jetzt (einmal Layout
      * berechnen), damit die Container beim Erzeugen ihre endgueltige Groesse haben */
     bool modul_da = false;
     for (int i = 0; i < MAX_ID; i++) {
@@ -1730,6 +1739,10 @@ void ui_konfig_uebernehmen(const char *json)
             case KT_KAMERA:   k->griff = ui_kamera_erzeugen(k->obj, k->cfg);            break;
             case KT_SPOTIFY:  k->griff = ui_spotify_erzeugen(k->obj, k->cfg);           break;
             case KT_WERTE:    werte_aufbauen(k, i);                                     break;
+            case KT_WETTER:
+                k->griff = ui_wetter_erzeugen(k->obj, k->cfg);
+                ui_wetter_paket(k->griff, s_wetter_paket[i]);   /* gemerktes Paket, NULL = keins */
+                break;
             default:          break;
             }
         }
@@ -1845,6 +1858,23 @@ void ui_werte_setzen(int id, const cJSON *paket)
     c->n = (uint8_t)n;
     if (s_k && s_k[id].obj && s_k[id].typ == KT_WERTE) {
         werte_anzeigen(id);
+    }
+}
+
+void ui_wetter_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID) {
+        return;
+    }
+    /* merken, auch ohne (passende) Kachel: kommt evtl. vor der Konfiguration
+     * und wird nach einem Neuaufbau nicht erneut gesendet */
+    cJSON *kopie = cJSON_Duplicate(paket, true);
+    if (kopie) {
+        cJSON_Delete(s_wetter_paket[id]);
+        s_wetter_paket[id] = kopie;
+    }
+    if (s_k && s_k[id].obj && s_k[id].typ == KT_WETTER && s_k[id].griff) {
+        ui_wetter_paket(s_k[id].griff, paket);
     }
 }
 

@@ -55,7 +55,7 @@ static void wert_auswerten(int id, const char *json)
     cJSON_Delete(w);
 }
 
-/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>, spotify/<id>[/liste], werte/<id>: JSON ausserhalb der Sperre lesen,
+/* trend/<id>, energie/<id>, kalender/<id>, diagramm/<id>, spotify/<id>[/liste], werte/<id>, wetter/<id>: JSON ausserhalb der Sperre lesen,
  * dann im LVGL-Kontext an ui.c weitergeben */
 static void paket_weiterleiten(int id, const char *json, void (*ziel)(int, const cJSON *))
 {
@@ -112,6 +112,8 @@ static void nachricht(const char *top, const char *daten)
         paket_weiterleiten(atoi(rest + 9), daten, ui_diagramm_setzen);
     } else if (strncmp(rest, "werte/", 6) == 0) {
         paket_weiterleiten(atoi(rest + 6), daten, ui_werte_setzen);
+    } else if (strncmp(rest, "wetter/", 7) == 0) {
+        paket_weiterleiten(atoi(rest + 7), daten, ui_wetter_setzen);
     } else if (strncmp(rest, "spotify/", 8) == 0) {
         /* spotify/<id> = Zustand, spotify/<id>/liste = Geraete/Favoriten */
         char *ende = NULL;
@@ -157,6 +159,9 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         esp_mqtt_client_subscribe(s_client, t, 0);
         /* Etappe Kacheln 5: Werte-Kachel (QoS 0) */
         topic(t, sizeof(t), "werte/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        /* Etappe Kacheln 6: Wetter (QoS 0) */
+        topic(t, sizeof(t), "wetter/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");
