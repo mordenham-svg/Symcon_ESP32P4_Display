@@ -17,7 +17,9 @@
 
 static const char *TAG = "mqtt";
 
-#define MAX_NACHRICHT (96 * 1024)   /* Konfiguration mit vielen Kacheln */
+/* Konfiguration mit vielen Kacheln; deckt auch Kalender (~3 KB) und Energie
+ * (~2 KB) ab. Groessere Nachrichten kommen in Stuecken von buffer.size. */
+#define MAX_NACHRICHT (96 * 1024)
 
 static esp_mqtt_client_handle_t s_client;
 static volatile bool s_verbunden;
@@ -40,12 +42,33 @@ static void wert_auswerten(int id, const char *json)
     const cJSON *t = cJSON_GetObjectItem(w, "t");
     const cJSON *v = cJSON_GetObjectItem(w, "v");
     const cJSON *an = cJSON_GetObjectItem(w, "an");
+    /* f/s nur, wenn eine Zustandsregel Farbe bzw. Symbol setzt */
+    const cJSON *f = cJSON_GetObjectItem(w, "f");
+    const cJSON *s = cJSON_GetObjectItem(w, "s");
     if (anzeige_sperren(1000)) {
         ui_wert_setzen(id, cJSON_IsString(t) ? t->valuestring : "",
-                       cJSON_IsTrue(an), cJSON_IsNumber(v) ? (float)v->valuedouble : 0.0f);
+                       cJSON_IsTrue(an), cJSON_IsNumber(v) ? (float)v->valuedouble : 0.0f,
+                       cJSON_IsNumber(f) && f->valuedouble >= 0 ? (int32_t)f->valuedouble : -1,
+                       cJSON_IsString(s) ? s->valuestring : NULL);
         anzeige_freigeben();
     }
     cJSON_Delete(w);
+}
+
+/* trend/<id>, energie/<id>, kalender/<id>: JSON ausserhalb der Sperre lesen,
+ * dann im LVGL-Kontext an ui.c weitergeben */
+static void paket_weiterleiten(int id, const char *json, void (*ziel)(int, const cJSON *))
+{
+    cJSON *p = cJSON_Parse(json);
+    if (!p) {
+        ESP_LOGW(TAG, "Paket fuer Kachel %d ist kein gueltiges JSON", id);
+        return;
+    }
+    if (anzeige_sperren(1000)) {
+        ziel(id, p);
+        anzeige_freigeben();
+    }
+    cJSON_Delete(p);
 }
 
 static void nachricht(const char *top, const char *daten)
@@ -77,6 +100,12 @@ static void nachricht(const char *top, const char *daten)
         }
     } else if (strncmp(rest, "wert/", 5) == 0) {
         wert_auswerten(atoi(rest + 5), daten);
+    } else if (strncmp(rest, "trend/", 6) == 0) {
+        paket_weiterleiten(atoi(rest + 6), daten, ui_trend_setzen);
+    } else if (strncmp(rest, "energie/", 8) == 0) {
+        paket_weiterleiten(atoi(rest + 8), daten, ui_energie_setzen);
+    } else if (strncmp(rest, "kalender/", 9) == 0) {
+        paket_weiterleiten(atoi(rest + 9), daten, ui_kalender_setzen);
     }
 }
 
@@ -94,6 +123,13 @@ static void ereignis(void *arg, esp_event_base_t basis, int32_t id, void *ev_dat
         topic(t, sizeof(t), "kopf");
         esp_mqtt_client_subscribe(s_client, t, 0);
         topic(t, sizeof(t), "wert/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        /* Etappe Kacheln 2: Trend, Energie, Kalender (QoS 0) */
+        topic(t, sizeof(t), "trend/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        topic(t, sizeof(t), "energie/#");
+        esp_mqtt_client_subscribe(s_client, t, 0);
+        topic(t, sizeof(t), "kalender/#");
         esp_mqtt_client_subscribe(s_client, t, 0);
         esp_mqtt_client_publish(s_client, s_topic_status, "online", 0, 1, 1);
         topic(t, sizeof(t), "hallo");

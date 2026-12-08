@@ -2,14 +2,18 @@
  * Oberflaeche, aufgebaut aus der Konfiguration des Symcon-Moduls.
  *
  *  - mehrere Seiten (Wischen), jede mit eigenem Raster 2x2 .. 8x8
- *  - Kacheltypen: schalter, anzeige, taster, dimmer
+ *  - Kacheltypen: schalter, anzeige, taster, dimmer, frei, kalender,
+ *    energie/balken (Inhalt in ui_energie.c); unbekannte Typen wie anzeige
  *  - Kacheln koennen mehrere Zellen ueberspannen (b, h)
+ *  - optional: Zeile 2 (z2), Inline-Trend (trend), Farbe/Symbol aus Zustandsregeln
+ *    (Felder f/s im Wert-Paket), siehe docs/schnittstelle-kacheln-2.md
  */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include "ui.h"
+#include "ui_energie.h"
 #include "board.h"
 #include "einstellungen.h"
 #include "mqtt_anbindung.h"
@@ -36,15 +40,37 @@ static const char *TAG = "ui";
 #define FARBE_TEXT_DUNKEL 0x1a1a1a
 #define FARBE_TEXT_LEISE  0x8a939e
 
-typedef enum { KT_SCHALTER, KT_ANZEIGE, KT_TASTER, KT_DIMMER } kachel_typ_t;
+typedef enum {
+    KT_SCHALTER, KT_ANZEIGE, KT_TASTER, KT_DIMMER,
+    KT_FREI,        /* wie anzeige, Tippen -> aktion nur mit "tap" */
+    KT_KALENDER,    /* Termine aus <topic>/kalender/<id> */
+    KT_ENERGIE,     /* "energie" und "balken", Inhalt in ui_energie.c */
+} kachel_typ_t;
+
+/* Inline-Trend: 48 Werte 0..1000 aus <topic>/trend/<id> */
+#define TREND_N 48
+typedef struct {
+    int16_t p[TREND_N];
+    int n;                          /* 0 = noch keine Daten */
+    lv_point_precise_t pkt[TREND_N];/* Punkte der Linie (muessen bestehen bleiben) */
+} trend_t;
 
 typedef struct {
     lv_obj_t *obj;
     lv_obj_t *wert_lbl;
     lv_obj_t *text_lbl;
-    lv_obj_t *icon_lbl;
+    lv_obj_t *icon_lbl;     /* immer vorhanden (ausser Kalender/Energie), leer = versteckt */
+    lv_obj_t *z2_lbl;       /* Zeile 2, NULL = keine */
+    lv_obj_t *trend_linie;  /* NULL = kein Trend */
+    trend_t  *trend;        /* malloc, beim Neuaufbau freigeben */
+    lv_obj_t *kal_box;      /* Kalender: Liste der Termine */
+    void     *energie;      /* Griff aus ui_energie_erzeugen() */
+    const cJSON *cfg;       /* nur waehrend des Aufbaus gueltig */
     kachel_typ_t typ;
+    bool tap;               /* frei: Tippen sendet aktion */
+    uint8_t b, h;           /* Groesse in Zellen */
     uint32_t farbe, farbe_an;
+    uint32_t bg;            /* aktuell gezeichnete Kachelfarbe */
     float min, max;
     int text_max;          /* groesste Schrift fuer die Beschriftung (px) */
     char sym[5], sym_an[5];/* Symbol normal / aktiv (UTF-8), leer = nicht gesetzt */
@@ -52,10 +78,12 @@ typedef struct {
 } kachel_t;
 
 typedef struct {
-    char t[48];
+    char t[128];        /* Zustandstext, mit Regeltext evtl. laenger als 47 Zeichen */
     bool an;
     float v;
     bool gueltig;
+    int32_t f;          /* Farbe aus Zustandsregel, -1 = Farbe aus config */
+    char s[5];          /* Symbol aus Zustandsregel (UTF-8), leer = aus config */
 } wert_t;
 
 static kachel_t *s_k;          /* MAX_ID Eintraege, Index = Kachel-ID */
@@ -186,13 +214,13 @@ static void text_einpassen(kachel_t *k)
     if (b <= 0 || h <= 0) {
         return;
     }
-    /* Platz, den Symbol und Zustand brauchen */
+    /* Platz, den Zeile 2, Symbol und Zustand brauchen (versteckte zaehlen nicht) */
     int32_t abstand = lv_obj_get_style_pad_row(k->obj, 0);
-    if (k->icon_lbl) {
-        h -= lv_font_get_line_height(lv_obj_get_style_text_font(k->icon_lbl, 0)) + abstand;
-    }
-    if (k->wert_lbl) {
-        h -= lv_font_get_line_height(lv_obj_get_style_text_font(k->wert_lbl, 0)) + abstand;
+    lv_obj_t *andere[] = {k->z2_lbl, k->icon_lbl, k->wert_lbl};
+    for (size_t i = 0; i < sizeof(andere) / sizeof(andere[0]); i++) {
+        if (andere[i] && !lv_obj_has_flag(andere[i], LV_OBJ_FLAG_HIDDEN)) {
+            h -= lv_font_get_line_height(lv_obj_get_style_text_font(andere[i], 0)) + abstand;
+        }
     }
     bool mehrere_woerter = strchr(t, ' ') != NULL;
 
@@ -223,10 +251,67 @@ static void text_einpassen(kachel_t *k)
     }
 }
 
+/* kleinere Schriftstufe (Zeile 2, Kalender): erste Stufe <= px, mindestens 14 */
+static int stufe_bis(int px)
+{
+    int anzahl = sizeof(TEXT_STUFEN) / sizeof(TEXT_STUFEN[0]);
+    for (int i = 0; i < anzahl; i++) {
+        if (TEXT_STUFEN[i] <= px) {
+            return TEXT_STUFEN[i];
+        }
+    }
+    return TEXT_STUFEN[anzahl - 1];
+}
+
+static void sichtbar(lv_obj_t *o, bool ja)
+{
+    if (ja) {
+        lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* ------------------------------------------------------------------ Trend */
+
+/*
+ * Linie ueber die volle Inhaltsbreite im unteren Drittel der Kachel.
+ * Die Linie liegt ausserhalb des Flex-Layouts als erstes Kind (also hinter
+ * Beschriftung und Wert); Koordinaten relativ zum Inhaltsbereich.
+ */
+static void trend_zeichnen(kachel_t *k)
+{
+    if (!k->trend_linie || !k->trend) {
+        return;
+    }
+    trend_t *tr = k->trend;
+    int32_t b = lv_obj_get_content_width(k->obj);
+    int32_t h = lv_obj_get_content_height(k->obj);
+    if (tr->n < 2 || b <= 0 || h <= 0) {
+        sichtbar(k->trend_linie, false);
+        return;
+    }
+    int32_t lw = lv_obj_get_style_line_width(k->trend_linie, 0);
+    int32_t drittel = h / 3 - lw;
+    if (drittel < 1) {
+        drittel = 1;
+    }
+    int32_t unten = h - 1 - lw / 2;
+    for (int i = 0; i < tr->n; i++) {
+        tr->pkt[i].x = (lv_value_precise_t)(i * (b - 1) / (tr->n - 1));
+        tr->pkt[i].y = (lv_value_precise_t)(unten - tr->p[i] * drittel / 1000);
+    }
+    lv_obj_set_pos(k->trend_linie, 0, 0);
+    lv_obj_set_size(k->trend_linie, b, h);
+    lv_line_set_points(k->trend_linie, tr->pkt, (uint32_t)tr->n);
+    sichtbar(k->trend_linie, true);
+}
+
 static void kachel_groesse_event(lv_event_t *e)
 {
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     text_einpassen(&s_k[id]);
+    trend_zeichnen(&s_k[id]);
 }
 
 /* ------------------------------------------------------------------ Kacheln */
@@ -240,20 +325,49 @@ static void kachel_darstellen(int id)
     const wert_t *w = &s_wert[id];
     bool aktiv = w->gueltig && w->an && (k->typ == KT_SCHALTER || k->typ == KT_DIMMER);
     uint32_t bg = aktiv ? k->farbe_an : k->farbe;
+    if (w->gueltig && w->f >= 0) {
+        bg = (uint32_t)w->f & 0xffffff;   /* Farbe aus Zustandsregel */
+    }
+    k->bg = bg;
+    lv_color_t tf = text_farbe_fuer(bg);
     lv_obj_set_style_bg_color(k->obj, lv_color_hex(bg), 0);
-    lv_obj_set_style_text_color(k->obj, text_farbe_fuer(bg), 0);
+    lv_obj_set_style_text_color(k->obj, tf, 0);
+    if (k->trend_linie) {
+        lv_obj_set_style_line_color(k->trend_linie, tf, 0);
+    }
+    bool neu_einpassen = false;
     if (k->icon_lbl) {
-        /* Symbol aktiv, wenn der Zustand "an" ist (z. B. Bool true) */
+        /* Symbol aktiv, wenn der Zustand "an" ist (z. B. Bool true);
+         * ein Symbol aus der Zustandsregel hat Vorrang */
         bool an = w->gueltig && w->an;
         const char *sym = (an && k->sym_an[0]) ? k->sym_an : (k->sym[0] ? k->sym : k->sym_an);
+        if (w->gueltig && w->s[0]) {
+            sym = w->s;
+        }
         if (strcmp(lv_label_get_text(k->icon_lbl), sym) != 0) {
             lv_label_set_text(k->icon_lbl, sym);
         }
+        bool zeigen = sym[0] != 0;
+        if (zeigen == lv_obj_has_flag(k->icon_lbl, LV_OBJ_FLAG_HIDDEN)) {
+            sichtbar(k->icon_lbl, zeigen);
+            neu_einpassen = true;
+        }
     }
     if (k->wert_lbl) {
-        char t[64];
+        char t[sizeof(w->t)];
         text_anpassen(t, sizeof(t), w->gueltig ? w->t : "--");
         lv_label_set_text(k->wert_lbl, t);
+        /* frei ohne Variable bekommt keinen Wert: dann keine Zeile "--" */
+        if (k->typ == KT_FREI) {
+            bool zeigen = w->gueltig;
+            if (zeigen == lv_obj_has_flag(k->wert_lbl, LV_OBJ_FLAG_HIDDEN)) {
+                sichtbar(k->wert_lbl, zeigen);
+                neu_einpassen = true;
+            }
+        }
+    }
+    if (neu_einpassen) {
+        text_einpassen(k);
     }
 }
 
@@ -440,10 +554,215 @@ static void kachel_event(lv_event_t *e)
     case KT_TASTER:
         mqtt_aktion(id, "1");
         break;
+    case KT_FREI:
+    case KT_ENERGIE:    /* energie.umschalten: Modul wechselt den Modus */
+        if (k->tap) {
+            mqtt_aktion(id, "1");   /* Modul startet das Skript */
+        }
+        break;
     default:
         break;
     }
 }
+
+/* einzeiliges Label, zu langer Text endet mit "..." */
+static lv_obj_t *label_einzeilig(lv_obj_t *eltern, const lv_font_t *f, const char *t, int zeilen)
+{
+    lv_obj_t *l = lv_label_create(eltern);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(l, lv_font_get_line_height(f) * zeilen);
+    lv_label_set_text(l, t);
+    return l;
+}
+
+/* Zeile 2 (config "z2"): kleine Schrift unter der Beschriftung */
+static void z2_erstellen(kachel_t *k, const cJSON *kj, schriften_t f)
+{
+    const char *z2 = text(kj, "z2");
+    if (!z2[0]) {
+        return;
+    }
+    char t[192];   /* 47 Zeichen UTF-8 */
+    text_anpassen(t, sizeof(t), z2);
+    k->z2_lbl = label_einzeilig(k->obj, schrift_text(stufe_bis(f.text_max * 55 / 100)), t, 1);
+    lv_obj_set_width(k->z2_lbl, lv_pct(100));
+    lv_obj_set_style_text_align(k->z2_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_opa(k->z2_lbl, LV_OPA_80, 0);
+}
+
+/* ------------------------------------------------------------------ Kalender */
+
+/* unsichtbarer Behaelter, nimmt keine Beruehrung an (Wischen geht an die Seite) */
+static lv_obj_t *behaelter(lv_obj_t *eltern)
+{
+    lv_obj_t *o = lv_obj_create(eltern);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+
+static void kalender_erstellen(kachel_t *k, schriften_t f)
+{
+    lv_obj_t *o = k->obj;
+    lv_obj_set_style_pad_all(o, 12, 0);
+    lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    if (k->text[0]) {
+        char t[96];
+        text_anpassen(t, sizeof(t), k->text);
+        lv_obj_t *l = label_einzeilig(o, schrift_text(stufe_bis(f.text_max * 60 / 100)), t, 1);
+        lv_obj_set_width(l, lv_pct(100));
+        lv_obj_set_style_text_opa(l, LV_OPA_80, 0);
+    }
+    z2_erstellen(k, k->cfg, f);
+    if (k->z2_lbl) {
+        lv_obj_set_style_text_align(k->z2_lbl, LV_TEXT_ALIGN_LEFT, 0);
+    }
+    k->kal_box = behaelter(o);
+    lv_obj_set_width(k->kal_box, lv_pct(100));
+    lv_obj_set_flex_grow(k->kal_box, 1);
+    lv_obj_set_flex_flow(k->kal_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(k->kal_box, 2, 0);
+    /* bis zum ersten Paket */
+    lv_obj_t *l = label_einzeilig(k->kal_box, schrift_text(stufe_bis(f.text_max * 60 / 100)), "--", 1);
+    lv_obj_set_width(l, lv_pct(100));
+}
+
+static const char *const WOCHENTAG[] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
+
+static bool gleicher_tag(const struct tm *a, const struct tm *b)
+{
+    return a->tm_year == b->tm_year && a->tm_yday == b->tm_yday;
+}
+
+/* "Heute", "Morgen" oder "Mi 10.12." (Ortszeit, TZ ist per zeit.c gesetzt) */
+static void tag_name(char *out, size_t n, const struct tm *d, const struct tm *heute, const struct tm *morgen)
+{
+    if (gleicher_tag(d, heute)) {
+        strlcpy(out, "Heute", n);
+    } else if (gleicher_tag(d, morgen)) {
+        strlcpy(out, "Morgen", n);
+    } else {
+        snprintf(out, n, "%s %d.%d.", WOCHENTAG[d->tm_wday % 7], d->tm_mday, d->tm_mon + 1);
+    }
+}
+
+/* Zeile mit Farbpunkt und Text */
+static void kalender_zeile(lv_obj_t *box, const lv_font_t *f, uint32_t farbe, const char *t)
+{
+    lv_obj_t *z = behaelter(box);
+    lv_obj_set_size(z, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(z, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(z, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    int32_t zeile = lv_font_get_line_height(f);
+    lv_obj_set_style_pad_column(z, zeile / 3, 0);
+
+    lv_obj_t *punkt = behaelter(z);
+    int32_t d = zeile / 3 < 8 ? 8 : zeile / 3;
+    lv_obj_set_size(punkt, d, d);
+    lv_obj_set_style_radius(punkt, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(punkt, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(punkt, lv_color_hex(farbe), 0);
+
+    lv_obj_t *l = label_einzeilig(z, f, t, 1);
+    lv_obj_set_flex_grow(l, 1);
+}
+
+static void kalender_zeichnen(kachel_t *k, const cJSON *paket)
+{
+    lv_obj_clean(k->kal_box);
+    const lv_font_t *fz = schrift_text(stufe_bis(k->text_max * 60 / 100));   /* Termine */
+    const lv_font_t *fk = schrift_text(stufe_bis(k->text_max * 50 / 100));   /* Tage */
+    bool kompakt = k->b == 1 && k->h == 1;
+    /* Farbpunkt ohne Kalenderfarbe: wie der Text */
+    uint32_t standard = lv_color_to_u32(text_farbe_fuer(k->bg)) & 0xffffff;
+
+    time_t jetzt = time(NULL);
+    struct tm heute, morgen, m;
+    localtime_r(&jetzt, &heute);
+    m = heute;
+    m.tm_mday += 1;
+    m.tm_hour = 12;
+    m.tm_min = m.tm_sec = 0;
+    m.tm_isdst = -1;
+    time_t mt = mktime(&m);
+    localtime_r(&mt, &morgen);
+
+    int anzahl = 0, letzter_tag = -1;
+    const cJSON *t;
+    cJSON_ArrayForEach(t, cJSON_GetObjectItem(paket, "t")) {
+        const cJSON *sj = cJSON_GetObjectItem(t, "s"), *ej = cJSON_GetObjectItem(t, "e");
+        if (!cJSON_IsNumber(sj)) {
+            continue;
+        }
+        time_t s = (time_t)sj->valuedouble;
+        time_t e = cJSON_IsNumber(ej) ? (time_t)ej->valuedouble : s;
+        if (e > s && e <= jetzt) {
+            continue;   /* schon vorbei (Paket aelter als der Termin) */
+        }
+        bool g = cJSON_IsTrue(cJSON_GetObjectItem(t, "g"));
+        const cJSON *fj = cJSON_GetObjectItem(t, "f");
+        uint32_t farbe = cJSON_IsNumber(fj) && fj->valuedouble >= 0 ? (uint32_t)fj->valuedouble & 0xffffff : standard;
+
+        /* Tag per localtime_r(s); ganztaegig: s = 00:00 Ortszeit, e = 00:00
+         * des Folgetags (exklusiv). Laufende Termine stehen unter "Heute". */
+        time_t tag_t = s < jetzt ? jetzt : s;
+        struct tm d, st;
+        localtime_r(&tag_t, &d);
+        localtime_r(&s, &st);
+        char tag[40], zeit[24];
+        tag_name(tag, sizeof(tag), &d, &heute, &morgen);
+        if (g) {
+            strlcpy(zeit, "ganztägig", sizeof(zeit));
+        } else if (s < jetzt && !gleicher_tag(&st, &heute)) {
+            /* seit gestern o. frueher: Ende zeigen */
+            struct tm et;
+            localtime_r(&e, &et);
+            if (gleicher_tag(&et, &heute)) {
+                strftime(zeit, sizeof(zeit), "bis %H:%M", &et);
+            } else {
+                strlcpy(zeit, "läuft", sizeof(zeit));
+            }
+        } else {
+            strftime(zeit, sizeof(zeit), "%H:%M", &st);
+        }
+        char titel[192];
+        text_anpassen(titel, sizeof(titel), text(t, "ti"));
+
+        char z[256];
+        if (kompakt) {
+            /* 1 x 1: nur der naechste Termin, Titel bis zwei Zeilen */
+            snprintf(z, sizeof(z), "%s %s", tag, zeit);
+            kalender_zeile(k->kal_box, fk, farbe, z);
+            lv_obj_t *l = label_einzeilig(k->kal_box, fz, titel, 2);
+            lv_obj_set_width(l, lv_pct(100));
+            anzahl++;
+            break;
+        }
+        int schluessel = d.tm_year * 400 + d.tm_yday;
+        if (schluessel != letzter_tag) {
+            letzter_tag = schluessel;
+            lv_obj_t *l = label_einzeilig(k->kal_box, fk, tag, 1);
+            lv_obj_set_width(l, lv_pct(100));
+            lv_obj_set_style_text_opa(l, LV_OPA_70, 0);
+            if (anzahl > 0) {
+                lv_obj_set_style_margin_top(l, lv_font_get_line_height(fk) / 3, 0);
+            }
+        }
+        snprintf(z, sizeof(z), "%s  %s", zeit, titel);
+        kalender_zeile(k->kal_box, fz, farbe, z);
+        anzahl++;
+    }
+    if (anzahl == 0) {
+        lv_obj_t *l = label_einzeilig(k->kal_box, fz, "Keine Termine", 1);
+        lv_obj_set_width(l, lv_pct(100));
+        lv_obj_set_style_text_opa(l, LV_OPA_70, 0);
+    }
+}
+
+/* ------------------------------------------------------------------ Aufbau Kachel */
 
 static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
 {
@@ -452,12 +771,28 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
         return;
     }
     kachel_t *k = &s_k[id];
+    if (k->obj) {
+        ESP_LOGW(TAG, "Kachel-ID %d doppelt, zweite Kachel ignoriert", id);
+        return;
+    }
     memset(k, 0, sizeof(*k));
 
     const char *typ = text(kj, "typ");
-    k->typ = strcmp(typ, "anzeige") == 0 ? KT_ANZEIGE
-           : strcmp(typ, "taster") == 0  ? KT_TASTER
-           : strcmp(typ, "dimmer") == 0  ? KT_DIMMER : KT_SCHALTER;
+    k->typ = strcmp(typ, "schalter") == 0 ? KT_SCHALTER
+           : strcmp(typ, "taster") == 0   ? KT_TASTER
+           : strcmp(typ, "dimmer") == 0   ? KT_DIMMER
+           : strcmp(typ, "frei") == 0     ? KT_FREI
+           : strcmp(typ, "kalender") == 0 ? KT_KALENDER
+           : (strcmp(typ, "energie") == 0 || strcmp(typ, "balken") == 0) ? KT_ENERGIE
+           : KT_ANZEIGE;   /* "anzeige" und unbekannte Typen: nur anzeigen */
+    k->tap      = cJSON_IsTrue(cJSON_GetObjectItem(kj, "tap"));
+    if (k->typ == KT_ENERGIE) {
+        k->tap = cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(kj, "energie"), "umschalten"));
+    }
+    k->cfg      = kj;
+    int b = zahl(kj, "b", 1), h = zahl(kj, "h", 1);
+    k->b        = (uint8_t)(b < 1 ? 1 : b > 8 ? 8 : b);
+    k->h        = (uint8_t)(h < 1 ? 1 : h > 8 ? 8 : h);
     k->farbe    = farbe_lesen(kj, "farbe", FARBE_KACHEL);
     k->farbe_an = farbe_lesen(kj, "farbe_an", FARBE_AKTIV);
     k->min      = kommazahl(kj, "min", 0);
@@ -467,10 +802,13 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     }
     strlcpy(k->text, text(kj, "text"), sizeof(k->text));
 
-    lv_obj_t *o = (k->typ == KT_ANZEIGE) ? lv_obj_create(raster) : lv_button_create(raster);
+    /* Knopf nur, wenn Tippen etwas ausloest */
+    bool knopf = k->typ == KT_SCHALTER || k->typ == KT_TASTER || k->typ == KT_DIMMER
+              || ((k->typ == KT_FREI || k->typ == KT_ENERGIE) && k->tap);
+    lv_obj_t *o = knopf ? lv_button_create(raster) : lv_obj_create(raster);
     k->obj = o;
-    lv_obj_set_grid_cell(o, LV_GRID_ALIGN_STRETCH, zahl(kj, "x", 0), zahl(kj, "b", 1),
-                            LV_GRID_ALIGN_STRETCH, zahl(kj, "y", 0), zahl(kj, "h", 1));
+    lv_obj_set_grid_cell(o, LV_GRID_ALIGN_STRETCH, zahl(kj, "x", 0), k->b,
+                            LV_GRID_ALIGN_STRETCH, zahl(kj, "y", 0), k->h);
     lv_obj_set_style_radius(o, 28, 0);
     lv_obj_set_style_border_width(o, 0, 0);
     lv_obj_set_style_shadow_width(o, 0, 0);
@@ -478,15 +816,47 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
     lv_obj_set_style_pad_all(o, 8, 0);
     lv_obj_set_style_pad_row(o, 4, 0);
     lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    k->text_max = f.text_max;
+
+    if (k->typ == KT_ENERGIE) {
+        /* Inhalt erzeugt ui_energie.c, sobald die Kachel ihre Groesse kennt
+         * (nach dem Aufbau aller Seiten, siehe ui_konfig_uebernehmen) */
+        if (k->tap) {
+            lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
+        }
+        kachel_darstellen(id);
+        return;
+    }
+    if (k->typ == KT_KALENDER) {
+        kalender_erstellen(k, f);
+        kachel_darstellen(id);
+        return;
+    }
+
     lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
-    /* von oben nach unten: Beschriftung, Symbol, Zustand */
+    /* von oben nach unten: Beschriftung, Zeile 2, Symbol, Zustand */
     lv_obj_set_flex_align(o, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     if (k->typ == KT_DIMMER) {
         lv_obj_add_event_cb(o, dimmer_event, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)id);
-    } else if (k->typ != KT_ANZEIGE) {
+    } else if (knopf) {
         lv_obj_add_event_cb(o, kachel_event, LV_EVENT_CLICKED, (void *)(intptr_t)id);
     }
-    k->text_max = f.text_max;
+    /* Groesse bekannt -> Beschriftung einpassen, Trend zeichnen */
+    lv_obj_add_event_cb(o, kachel_groesse_event, LV_EVENT_SIZE_CHANGED, (void *)(intptr_t)id);
+
+    /* Trend als erstes Kind, damit er hinter Text und Wert liegt */
+    if (zahl(kj, "trend", 0) > 0) {
+        k->trend = calloc(1, sizeof(trend_t));
+        if (k->trend) {
+            k->trend_linie = lv_line_create(o);
+            lv_obj_add_flag(k->trend_linie, LV_OBJ_FLAG_IGNORE_LAYOUT);
+            lv_obj_remove_flag(k->trend_linie, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_line_width(k->trend_linie, 3, 0);
+            lv_obj_set_style_line_rounded(k->trend_linie, true, 0);
+            lv_obj_set_style_line_opa(k->trend_linie, LV_OPA_60, 0);
+            sichtbar(k->trend_linie, false);   /* bis das erste Paket kommt */
+        }
+    }
 
     if (k->text[0]) {
         char t[96];
@@ -496,21 +866,22 @@ static void kachel_erstellen(lv_obj_t *raster, const cJSON *kj, schriften_t f)
         lv_label_set_long_mode(k->text_lbl, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(k->text_lbl, lv_pct(100));
         lv_obj_set_style_text_align(k->text_lbl, LV_TEXT_ALIGN_CENTER, 0);
+        /* endgueltige Groesse, sobald die Kachel ihre Masse kennt (kachel_groesse_event) */
         lv_obj_set_style_text_font(k->text_lbl, schrift_text(f.text_max), 0);
-        /* endgueltige Groesse, sobald die Kachel ihre Masse kennt */
-        lv_obj_add_event_cb(o, kachel_groesse_event, LV_EVENT_SIZE_CHANGED, (void *)(intptr_t)id);
     }
+    z2_erstellen(k, kj, f);
     if (!schrift_symbol_utf8(text(kj, "icon"), k->sym)) {
         k->sym[0] = 0;
     }
     if (!schrift_symbol_utf8(text(kj, "icon_an"), k->sym_an)) {
         k->sym_an[0] = 0;
     }
-    if (k->sym[0] || k->sym_an[0]) {
-        k->icon_lbl = lv_label_create(o);
-        lv_label_set_text(k->icon_lbl, k->sym[0] ? k->sym : k->sym_an);
-        lv_obj_set_style_text_font(k->icon_lbl, f.icon, 0);
-    }
+    /* Symbol-Label immer anlegen: eine Zustandsregel kann spaeter ein Symbol
+     * setzen; ohne Symbol bleibt es versteckt (zaehlt dann nicht im Layout) */
+    k->icon_lbl = lv_label_create(o);
+    lv_label_set_text(k->icon_lbl, k->sym[0] ? k->sym : k->sym_an);
+    lv_obj_set_style_text_font(k->icon_lbl, f.icon, 0);
+    sichtbar(k->icon_lbl, k->sym[0] || k->sym_an[0]);
     if (k->typ != KT_TASTER) {
         k->wert_lbl = lv_label_create(o);
         lv_obj_set_style_text_font(k->wert_lbl, f.wert, 0);
@@ -619,6 +990,9 @@ void ui_erstellen(void)
 {
     s_k = heap_caps_calloc(MAX_ID, sizeof(kachel_t), MALLOC_CAP_SPIRAM);
     s_wert = heap_caps_calloc(MAX_ID, sizeof(wert_t), MALLOC_CAP_SPIRAM);
+    for (int i = 0; s_wert && i < MAX_ID; i++) {
+        s_wert[i].f = -1;   /* keine Farbe aus Zustandsregel */
+    }
 
     lv_obj_t *scr = lv_screen_active();
     s_haupt = scr;
@@ -754,13 +1128,24 @@ void ui_konfig_uebernehmen(const char *json)
         s_klick_timer = NULL;
     }
     s_klick_id = -1;
+    /* Energie-Kacheln zuerst freigeben, solange ihre Objekte noch bestehen */
+    for (int i = 0; i < MAX_ID; i++) {
+        if (s_k[i].energie) {
+            ui_energie_freigeben(s_k[i].energie);
+            s_k[i].energie = NULL;
+        }
+    }
     lv_obj_t *scr = s_haupt;   /* nicht lv_screen_active(): evtl. ist die Einrichtung offen */
     lv_obj_clean(scr);
     s_warte_lbl = NULL;
     s_warte_status = NULL;
     s_kopf_anzahl = 0;
+    /* Trend-Punkte erst nach dem Loeschen der Linien freigeben */
     for (int i = 0; i < MAX_ID; i++) {
-        s_k[i].obj = NULL;
+        if (s_k[i].obj || s_k[i].trend) {
+            free(s_k[i].trend);
+            memset(&s_k[i], 0, sizeof(s_k[i]));
+        }
     }
     for (int i = 0; i < MAX_SEITEN * 2; i++) {
         free(s_dsc[i]);
@@ -860,12 +1245,29 @@ void ui_konfig_uebernehmen(const char *json)
         lv_obj_center(l);
     }
 
+    /* Energie-Kacheln: erst jetzt (einmal Layout berechnen), damit die
+     * Container beim Erzeugen ihre endgueltige Groesse haben */
+    bool energie_da = false;
+    for (int i = 0; i < MAX_ID; i++) {
+        energie_da |= s_k[i].obj && s_k[i].typ == KT_ENERGIE;
+    }
+    if (energie_da) {
+        lv_obj_update_layout(scr);
+    }
+    for (int i = 0; i < MAX_ID; i++) {
+        kachel_t *k = &s_k[i];
+        if (k->obj && k->typ == KT_ENERGIE && k->cfg) {
+            k->energie = ui_energie_erzeugen(k->obj, text(k->cfg, "typ"), k->cfg);
+        }
+        k->cfg = NULL;   /* zeigt in root, das gleich geloescht wird */
+    }
+
     s_konfiguriert = true;
     cJSON_Delete(root);
     ESP_LOGI(TAG, "%d Seite(n) aufgebaut", anzahl);
 }
 
-void ui_wert_setzen(int id, const char *t, bool an, float wert)
+void ui_wert_setzen(int id, const char *t, bool an, float wert, int32_t farbe, const char *symbol)
 {
     if (id < 0 || id >= MAX_ID || !s_wert) {
         return;
@@ -875,7 +1277,48 @@ void ui_wert_setzen(int id, const char *t, bool an, float wert)
     w->an = an;
     w->v = wert;
     w->gueltig = true;
+    /* Zustandsregel gilt bis zum naechsten Wert-Paket */
+    w->f = farbe;
+    if (!symbol || !schrift_symbol_utf8(symbol, w->s)) {
+        w->s[0] = 0;
+    }
     kachel_darstellen(id);
+}
+
+void ui_trend_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || !s_k[id].trend) {
+        return;   /* Kachel ohne Trend (oder unbekannt) */
+    }
+    kachel_t *k = &s_k[id];
+    const cJSON *p = cJSON_GetObjectItem(paket, "p");
+    int n = 0;
+    const cJSON *z;
+    cJSON_ArrayForEach(z, p) {
+        if (n >= TREND_N) {
+            break;
+        }
+        int v = cJSON_IsNumber(z) ? z->valueint : 500;
+        k->trend->p[n++] = (int16_t)(v < 0 ? 0 : v > 1000 ? 1000 : v);
+    }
+    k->trend->n = n;
+    trend_zeichnen(k);
+}
+
+void ui_energie_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || !s_k[id].energie) {
+        return;
+    }
+    ui_energie_paket(s_k[id].energie, paket);
+}
+
+void ui_kalender_setzen(int id, const cJSON *paket)
+{
+    if (id < 0 || id >= MAX_ID || !s_k || !s_k[id].obj || s_k[id].typ != KT_KALENDER || !s_k[id].kal_box) {
+        return;
+    }
+    kalender_zeichnen(&s_k[id], paket);
 }
 
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend)

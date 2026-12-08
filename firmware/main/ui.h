@@ -1,7 +1,9 @@
 #pragma once
 #include <stdbool.h>
 #include "radar_ld2410.h"
+#include <stdint.h>
 #include "lvgl.h"
+#include "cJSON.h"
 
 /* Alle Funktionen nur mit gehaltenem anzeige_sperren() aufrufen. */
 
@@ -11,8 +13,17 @@ void ui_erstellen(void);
 /* Baut die Seiten und Kacheln aus der JSON-Konfiguration von Symcon neu auf. */
 void ui_konfig_uebernehmen(const char *json);
 
-/* Neuer Wert einer Kachel (Text wie in Symcon formatiert, Zustand, Rohwert). */
-void ui_wert_setzen(int id, const char *text, bool an, float wert);
+/* Neuer Wert einer Kachel (Text wie in Symcon formatiert, Zustand, Rohwert).
+ * farbe (0xRRGGBB) und symbol (Font-Awesome-Name) aus einer Zustandsregel
+ * ersetzen Kachelfarbe/Symbol bis zum naechsten Wert; -1 bzw. NULL/"" = aus config. */
+void ui_wert_setzen(int id, const char *text, bool an, float wert, int32_t farbe, const char *symbol);
+
+/* Pakete aus <topic>/trend/<id>, <topic>/energie/<id>, <topic>/kalender/<id>
+ * (Formate siehe docs/schnittstelle-kacheln-2.md 4.3-4.5). Unbekannte IDs
+ * und Kacheln anderen Typs werden ignoriert. */
+void ui_trend_setzen(int id, const cJSON *paket);
+void ui_energie_setzen(int id, const cJSON *paket);
+void ui_kalender_setzen(int id, const cJSON *paket);
 
 /* Kopfzeile: WLAN-Symbol (Farbe je nach Verbindung) und Uhrzeit, 2x pro Sekunde */
 void ui_status_anzeigen(bool wlan, bool mqtt, const radar_daten_t *r, bool anwesend);

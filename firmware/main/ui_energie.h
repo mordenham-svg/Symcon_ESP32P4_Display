@@ -1,0 +1,28 @@
+/*
+ * ui_energie.h – Energie-Kacheln (Typ "energie" = Energiefluss, Typ "balken" = Stundenbalken)
+ *
+ * Schnittstelle laut docs/schnittstelle-kacheln-2.md Abschnitt 7.
+ * Alle Funktionen werden im LVGL-Kontext aufgerufen (Display-Lock gehalten).
+ */
+#pragma once
+
+#include "lvgl.h"
+#include "cJSON.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Erzeugt den Inhalt einer Energie-Kachel in 'kachel' (Container, Größe schon gesetzt). typ: "energie" oder "balken".
+   cfg: cJSON der Kachel aus config (Felder energie/balken). Rückgabe: Zeiger für spätere Updates. */
+void *ui_energie_erzeugen(lv_obj_t *kachel, const char *typ, const cJSON *cfg);
+
+/* Neues Paket aus <topic>/energie/<id> (JSON-Text, schon UTF-8). Aufruf im LVGL-Kontext (Display-Lock gehalten). */
+void ui_energie_paket(void *h, const cJSON *paket);
+
+/* Kachel wird zerstört (Seitenwechsel/Neuaufbau). */
+void ui_energie_freigeben(void *h);
+
+#ifdef __cplusplus
+}
+#endif
