@@ -848,6 +848,10 @@ class ESP32P4Display extends IPSModule
                 }
                 $rollen[] = $r;
             }
+            // CO2-frei: per Haken abwaehlbar, nur wenn ein Hausverbrauch bekannt/berechenbar ist
+            if ($this->co2Zeigen($e, $quellen)) {
+                $rollen[] = ['r' => 'co2', 'f' => -1];
+            }
             $eintrag['energie'] = [
                 'modus'      => ($e['modus'] ?? '') === 'tag' ? 'tag' : 'leistung',
                 'umschalten' => !empty($e['umschalten']),
@@ -881,6 +885,20 @@ class ESP32P4Display extends IPSModule
     }
 
     /** Berechnetes Haus ergaenzen? Nur ohne Haus-Variable und wenn aus belegten Rollen berechenbar (kacheln-3 Abschn. 2). */
+    /** CO2-Kreis zeigen? Haken "co2" (Standard an) und Hausverbrauch vorhanden/berechenbar. */
+    private function co2Zeigen(array $e, array $quellen): bool
+    {
+        if (array_key_exists('co2', $e) && empty($e['co2'])) {
+            return false;
+        }
+        foreach (['haus', 'pv', 'netz', 'netz_bezug', 'netz_einsp', 'akku', 'akku_laden', 'akku_entladen'] as $r) {
+            if (($quellen[$r]['vid'] ?? 0) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function hausErgaenzen(array $quellen): bool
     {
         if (isset($quellen['haus']) && $quellen['haus']['vid'] > 0) {
@@ -1455,7 +1473,9 @@ class ESP32P4Display extends IPSModule
     /** Paket fuer Typ "energie" (Modus leistung/tag, energie-kacheln.md 2.2); Feld "modus" zusaetzlich. */
     private function energiePaket(array $k, string $modus): array
     {
-        $q = $this->quellen($this->optionen($k));
+        $o = $this->optionen($k);
+        $q = $this->quellen($o);
+        $co2 = $this->co2Zeigen(is_array($o['energie'] ?? null) ? $o['energie'] : [], $q);
         $p = ['v' => 1, 'ts' => time(), 'modus' => $modus];
         $rund = fn (float $f): int => (int) round($f);
 
@@ -1480,7 +1500,9 @@ class ESP32P4Display extends IPSModule
             }
             if ($haus !== null) {
                 $pvDirekt = max(0.0, ($pv ?? 0.0) - ($einsp ?? 0.0) - ($laden ?? 0.0));
-                $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + ($entl ?? 0.0)) / $haus * 100))) : 0;
+                if ($co2) {
+                    $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + ($entl ?? 0.0)) / $haus * 100))) : 0;
+                }
                 $p['r'] = [$rund($bezug ?? 0.0), $rund($pvDirekt), $rund($entl ?? 0.0)];
             }
             return $p;
@@ -1520,7 +1542,9 @@ class ESP32P4Display extends IPSModule
         if ($haus !== null) {
             $pvDirekt = max(0.0, ($pv ?? 0.0) - max(0.0, -($netz ?? 0.0)) - max(0.0, -($akku ?? 0.0)));
             $akkuEntl = max(0.0, $akku ?? 0.0);
-            $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + $akkuEntl) / $haus * 100))) : 0;
+            if ($co2) {
+                $p['co2'] = $haus > 0 ? max(0, min(100, $rund(($pvDirekt + $akkuEntl) / $haus * 100))) : 0;
+            }
             $p['r'] = [$rund(max(0.0, $netz ?? 0.0)), $rund($pvDirekt), $rund($akkuEntl)];
         }
         return $p;
@@ -3372,6 +3396,7 @@ class ESP32P4Display extends IPSModule
         $aus = [
             'modus'      => $modus,
             'umschalten' => !empty($e['umschalten']),
+            'co2'        => !array_key_exists('co2', $e) || !empty($e['co2']),
             'schwelle_w' => $schwelle,
             'ansicht'    => $ansicht,
             'quellen'    => $liste,

@@ -30,6 +30,7 @@ Alte gespeicherte `balken`-Kacheln mit `optionen.energie` werden beim Laden in `
 
 - Modul: `config.energie.rollen` enthält **nur Rollen mit Variable > 0** (bzw. Haus nur, wenn belegt **oder** aus belegten Rollen berechenbar). Pakete enthalten nur diese Felder.
 - Firmware: Ein Kreis wird **nur** gezeigt, wenn seine Rolle in `config.energie.rollen` steht (nicht mehr „oder Feld im Paket“).
+- CO₂-frei: Haken `optionen.energie.co2` (Standard `true`). Ist er an und Haus/PV/Netz/Akku belegt, hängt das Modul die Rolle `{"r":"co2","f":-1}` an `rollen` an und sendet `co2` im Paket; sonst fehlt beides. Berechnung: `(PV direkt + Akku-Entladung) / Hausverbrauch × 100`, PV direkt = PV − Einspeisung − Akku-Laden (Festlegung, keine Norm).
 - Editor: Vorschau ohne `?api=vorschau`-Daten zeigt nur die belegten Rollen (Beispielwerte nur für diese); ohne belegte Rolle Hinweis „Variablen zuordnen“.
 
 ## 3. Diagramme `balken` und `linie`

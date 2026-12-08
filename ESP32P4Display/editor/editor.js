@@ -357,7 +357,7 @@ function neueKachel() {
 const istObjekt = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const energieStandard = (typ) => (typ === 'balken'
   ? { ansicht: 'strom', quellen: [] }
-  : { modus: 'leistung', umschalten: true, schwelle_w: 10, quellen: [] });
+  : { modus: 'leistung', umschalten: true, co2: true, schwelle_w: 10, quellen: [] });
 const kalenderStandard = () => ({ instanz: (bibliothek.kalender[0] || {}).id || 0, tage: 7, max: 6 });
 const leereReihe = () => ({ variable: 0, name: '', farbe: -1, art: 'wert' });
 const diagrammStandard = () => ({ zeitraum: '24h', gestapelt: false, legende: true, reihen: Array.from({ length: MAX_REIHEN }, leereReihe) });
@@ -974,7 +974,7 @@ function energieInhalt(k, p, B, H, f, tf) {
     if (hat_('gas')) neu('gas', ['gas'], 'fire', fmtW(p.gas), null, p.gas);
     if (hat_('wasser')) neu('wasser', ['wasser'], 'droplet', Math.round(p.wasser) + ' l/h', null, p.wasser * 10);
   }
-  if (hat_('co2')) neu('co2', ['co2'], 'leaf', p.co2 + ' %', 'CO₂-frei', 0);
+  if (hat_('co2') && e.co2 !== false) neu('co2', ['co2'], 'leaf', p.co2 + ' %', 'CO₂-frei', 0);
   const POS = { co2: [0, 0], pv: [2, 0], gas: [0, 1], netz: [2, 1], wasser: [0, 2], akku: [2, 2] };
   const hx = 8 + cw * 1.5, hy = th + ch * 1.5;
   const s = sv('svg', { class: 'dv-energie', width: B, height: H, viewBox: `0 0 ${B} ${H}` });
@@ -2420,8 +2420,10 @@ function energieAbschnitt(c, k) {
   const ums = el('input', { type: 'checkbox', checked: e.umschalten !== false, onchange: (ev) => block((x) => { x.umschalten = ev.target.checked; }) });
   const schw = el('input', { type: 'number', min: '1', max: '10000', step: '1', value: String(ganz(e.schwelle_w, 10)), style: { width: '90px' },
     onchange: (ev) => block((x) => { x.schwelle_w = grenze(ganz(ev.target.value, 10), 1, 10000); }) });
+  const co2 = el('input', { type: 'checkbox', checked: e.co2 !== false, onchange: (ev) => block((x) => { x.co2 = ev.target.checked; }) });
   c.append(el('div', { class: 'energie-optionen' },
     el('label', { class: 'schalter-feld' }, ums, 'Antippen wechselt Modus'),
+    el('label', { class: 'schalter-feld', title: 'Anteil des Hausverbrauchs aus PV direkt und Akku-Entladung' }, co2, 'CO₂-frei anzeigen'),
     el('label', { class: 'schalter-feld', title: 'An das Display senden erst ab dieser Änderung (Standard 10 W)' }, 'Schwelle', schw, 'W')));
   const gruppen = ROLLEN_GRUPPEN.energie;
   const d = vorschauDaten(k);
