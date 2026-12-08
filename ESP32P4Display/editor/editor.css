@@ -282,6 +282,25 @@ input.fehlerhaft { border-color: var(--schlecht); background: #fdecea; }
 .dv-werte-nt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dv-werte-wert { line-height: 1.219; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: none; max-width: 100%; }
 .dv-werte-reihe:not(.unter) .dv-werte-wert { text-align: right; }
+/* wetter (schnittstelle-kacheln-6.md 4) */
+.dv-wetter { position: absolute; inset: 0; overflow: hidden; text-align: left; }
+.dv-wetter-flaeche { position: absolute; left: 16px; right: 16px; bottom: 8px; }
+.dv-wetter-jetzt { position: absolute; left: 0; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; min-width: 0; overflow: hidden; }
+.dv-wetter-jetzt.mitte { right: 0; bottom: auto; height: 100%; align-items: center; text-align: center; }
+.dv-wetter-jk { display: flex; flex-direction: column; align-items: center; max-width: 100%; }
+.dv-wetter-jk.neben { flex-direction: row; gap: 8px; }
+.dv-wetter-sym { font-family: "P4Symbol", sans-serif; line-height: 1.043; flex: none; }
+.dv-wetter-temp { line-height: 1.219; white-space: nowrap; }
+.dv-wetter-z { line-height: 1.219; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.dv-wetter-z.blass, .dv-wetter-min { opacity: 0.7; }
+.dv-wetter-spalten { position: absolute; top: 0; bottom: 0; right: 0; display: flex; }
+.dv-wetter-spalte { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.219; white-space: nowrap; overflow: hidden; }
+.dv-wetter-liste { position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden; }
+.dv-wetter-zeile { display: flex; align-items: center; gap: 0.6em; line-height: 1.219; white-space: nowrap; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.dv-wetter-zeile .dv-wetter-wt { flex: none; width: 2.2em; }
+.dv-wetter-zeile .dv-wetter-sym { width: 1.5em; text-align: center; font-size: 1.15em; }
+.dv-wetter-zeile .dv-wetter-regen { flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.dv-wetter-mm { flex: none; }
 .rolle-details .symbol-knopf { flex: 1 1 0; min-width: 0; }
 .rolle-details .symbol-knopf .og-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* Diagramme: Legende oben (Farbpunkt + Text) */

@@ -16,6 +16,7 @@ declare(strict_types=1);
  *   <basis>/diagramm/<id> Symcon -> Display  Balken-/Liniendiagramm (docs/schnittstelle-kacheln-3.md 3.3, retained)
  *   <basis>/kalender/<id> Symcon -> Display  {"v":1,"ts":..,"t":[{"s","e","g","ti","o","f"}]} (retained)
  *   <basis>/werte/<id>    Symcon -> Display  {"w":["21,5 °C","48 %"]} (docs/schnittstelle-kacheln-5.md 4, retained)
+ *   <basis>/wetter/<id>   Symcon -> Display  {"v":1,"ts":..,"jetzt":{..}|null,"tage":[..]} (docs/schnittstelle-kacheln-6.md 2, retained)
  *   <basis>/spotify/<id>  Symcon -> Display  Spotify-Zustand (docs/schnittstelle-kacheln-4.md 4, retained)
  *   <basis>/spotify/<id>/liste  Symcon -> Display  Geraete/Favoriten fuers Vollbild (nicht retained)
  *   <basis>/kopf          Symcon -> Display  {"temp":"21,5 °C","text":"..","zeit":1733500000} Kopfzeile (retained)
@@ -61,11 +62,14 @@ class ESP32P4Display extends IPSModule
     private const MAX_TEXT = 47;
     private const MAX_SYMBOL = 63;
     private const KACHEL_TYPEN = ['schalter', 'taster', 'dimmer', 'anzeige', 'frei', 'energie', 'balken', 'linie',
-        'kalender', 'kamera', 'spotify', 'spotify_fav', 'werte'];
+        'kalender', 'kamera', 'spotify', 'spotify_fav', 'werte', 'wetter'];
 
     /** Archive Control (Kerninstanz) und Modul "Kalender" (Ordner Kalender/) */
     private const ARCHIV_MODUL = '{43192F0B-135B-4CE7-A0A7-1475603F3060}';
     private const KALENDER_MODUL = '{7E3A1D52-4C8B-4F0A-9B61-2D5E8C7A3F14}';
+    /** Modul "Wetter (Open-Meteo)" (Ordner Wetter/, docs/schnittstelle-kacheln-6.md) */
+    private const WETTER_MODUL = '{B4C1E7A2-5D3F-4E8B-9A61-7F2C0D4E8A15}';
+    private const WETTER_MAX_TAGE = 7;
 
     /** Optionen (docs/schnittstelle-kacheln-2.md Abschnitt 2) */
     private const MAX_ZUSTAENDE = 8;
@@ -180,7 +184,7 @@ class ESP32P4Display extends IPSModule
         }
 
         // Variablen beobachten, damit Änderungen sofort ans Display gehen:
-        // Kachel-Variablen, Kopfzeile, Energie-Quellen, "LetzteAktualisierung" der Kalender-Instanzen
+        // Kachel-Variablen, Kopfzeile, Energie-Quellen, "LetzteAktualisierung" der Kalender-/Wetter-Instanzen
         $beobachtet = [];
         $kopf = $this->kopf();
         $vids = [$kopf['temperatur'], $kopf['text']];
@@ -194,6 +198,9 @@ class ESP32P4Display extends IPSModule
                 }
             } elseif ($typ === 'kalender') {
                 $vids[] = $this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0));
+            } elseif ($typ === 'wetter') {
+                // kacheln-6 3: neuer Abruf der Wetter-Instanz -> Paket senden
+                $vids[] = $this->wetterVariable($this->wetterOptionen($o)['instanz']);
             } elseif ($typ === 'werte') {
                 // alle belegten Reihen (kacheln-5 4); doppelte Variablen werden unten nur einmal registriert
                 foreach ($this->werteBelegt($k) as $r) {
@@ -289,6 +296,10 @@ class ESP32P4Display extends IPSModule
                 $o = $this->optionen($k);
                 if ($this->kalenderVariable((int) ($o['kalender']['instanz'] ?? 0)) === $SenderID) {
                     $this->kalenderSenden($id, $k);
+                }
+            } elseif ($typ === 'wetter') {
+                if ($this->wetterVariable($this->wetterOptionen($this->optionen($k))['instanz']) === $SenderID) {
+                    $this->wetterSenden($id, $k, false);
                 }
             } elseif ($typ === 'werte') {
                 // eine Variable kann in mehreren Reihen/Kacheln vorkommen: je Kachel einmal senden
@@ -858,7 +869,7 @@ class ESP32P4Display extends IPSModule
         return is_array($o) ? $o : [];
     }
 
-    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify, werte. */
+    /** Zusatzfelder einer Kachel in <topic>/config: z2, trend, tap, energie, diagramm, kalender, kamera, spotify, werte, wetter. */
     private function konfigZusatz(array $eintrag, array $k): array
     {
         $o = $this->optionen($k);
@@ -950,6 +961,9 @@ class ESP32P4Display extends IPSModule
                 $reihen[] = ['n' => $r['name'], 's' => $r['symbol'], 'f' => $r['farbe']];
             }
             $eintrag['werte'] = ['r' => $reihen];
+        } elseif ($typ === 'wetter') {
+            // kacheln-6 3: nur die Anzahl Tage (0 = nur "jetzt")
+            $eintrag['wetter'] = ['tage' => $this->wetterOptionen($o)['tage']];
         }
         return $eintrag;
     }
@@ -982,7 +996,7 @@ class ESP32P4Display extends IPSModule
         return false;
     }
 
-    /** Trend, Energie, Diagramm, Kalender, Spotify und Werte einer Kachel senden (nach config bzw. per Timer). */
+    /** Trend, Energie, Diagramm, Kalender, Spotify, Werte und Wetter einer Kachel senden (nach config bzw. per Timer). */
     private function zusatzSenden(int $id, array $k, bool $erzwingen): void
     {
         $this->trendSenden($id, $k, $erzwingen);
@@ -1003,6 +1017,9 @@ class ESP32P4Display extends IPSModule
                 break;
             case 'werte':
                 $this->werteSenden($id, $k, $erzwingen);
+                break;
+            case 'wetter':
+                $this->wetterSenden($id, $k, $erzwingen);
                 break;
         }
     }
@@ -3443,6 +3460,117 @@ class ESP32P4Display extends IPSModule
         $this->veroeffentlichen('werte/' . $id, $json, true);
     }
 
+    // ---- Wetter-Kachel (docs/schnittstelle-kacheln-6.md) ---------------
+
+    /** optionen.wetter normalisiert (tolerant; beim Speichern schon geprueft): ['instanz', 'tage' 0-7]. */
+    private function wetterOptionen(array $o): array
+    {
+        $w = is_array($o['wetter'] ?? null) ? $o['wetter'] : [];
+        $instanz = isset($w['instanz']) && is_numeric($w['instanz']) ? max(0, (int) $w['instanz']) : 0;
+        $tage = isset($w['tage']) && is_numeric($w['tage']) ? (int) $w['tage'] : 5;
+        return ['instanz' => $instanz, 'tage' => max(0, min(self::WETTER_MAX_TAGE, $tage))];
+    }
+
+    /** Ist $inst eine Instanz des Moduls "Wetter (Open-Meteo)"? */
+    private function wetterInstanzOk(int $inst): bool
+    {
+        if ($inst <= 0 || !IPS_InstanceExists($inst)) {
+            return false;
+        }
+        try {
+            $i = IPS_GetInstance($inst);
+        } catch (Throwable $e) {
+            return false;
+        }
+        return strcasecmp((string) ($i['ModuleInfo']['ModuleID'] ?? ''), self::WETTER_MODUL) === 0;
+    }
+
+    /** Variable "LetzteAktualisierung" einer Wetter-Instanz (0 = keine). */
+    private function wetterVariable(int $instanz): int
+    {
+        return $this->wetterInstanzOk($instanz) ? $this->kalenderVariable($instanz) : 0;
+    }
+
+    /** Zahl oder null (fehlende Werte bleiben null statt 0). */
+    private function wetterZahl($w, int $stellen = 1): ?float
+    {
+        return is_numeric($w) ? round((float) $w, $stellen) : null;
+    }
+
+    /** Symbolname (FontAwesome) fuer das Display; leer/ungueltig -> "cloud". */
+    private function wetterSymbol($s): string
+    {
+        $s = is_string($s) ? trim($s) : '';
+        return ($s !== '' && strlen($s) <= self::MAX_SYMBOL && preg_match('/^[a-z0-9-]+$/', $s) === 1) ? $s : 'cloud';
+    }
+
+    /**
+     * Paket <topic>/wetter/<id> aus WTR_Daten() (kacheln-6 2), "tage" auf optionen.wetter.tage gekuerzt.
+     * Ohne Instanz/Modul/Daten: {"v":1,"ts":0,"jetzt":null,"tage":[]}.
+     */
+    private function wetterPaket(array $o): array
+    {
+        $opt = $this->wetterOptionen($o);
+        $paket = ['v' => 1, 'ts' => 0, 'jetzt' => null, 'tage' => []];
+        if (!$this->wetterInstanzOk($opt['instanz']) || !function_exists('WTR_Daten')) {
+            return $paket;
+        }
+        $roh = null;
+        try {
+            $roh = json_decode((string) WTR_Daten($opt['instanz']), true);
+        } catch (Throwable $e) {
+            $this->SendDebug('Wetter', 'WTR_Daten(' . $opt['instanz'] . '): ' . $e->getMessage(), 0);
+        }
+        if (!is_array($roh)) {
+            return $paket;
+        }
+        $paket['ts'] = isset($roh['ts']) && is_numeric($roh['ts']) ? (int) $roh['ts'] : 0;
+        // "jetzt" darf null sein (noch kein Abruf)
+        $j = $roh['jetzt'] ?? null;
+        if (is_array($j)) {
+            $paket['jetzt'] = [
+                't'    => $this->wetterZahl($j['t'] ?? null),
+                'g'    => $this->wetterZahl($j['g'] ?? null),
+                'rh'   => is_numeric($j['rh'] ?? null) ? (int) round((float) $j['rh']) : null,
+                'wind' => is_numeric($j['wind'] ?? null) ? (int) round((float) $j['wind']) : null,
+                'n'    => $this->wetterZahl($j['n'] ?? null),
+                'code' => is_numeric($j['code'] ?? null) ? (int) $j['code'] : -1,
+                'sym'  => $this->wetterSymbol($j['sym'] ?? ''),
+                'txt'  => $this->kalenderText($j['txt'] ?? ''),
+            ];
+        }
+        $tage = is_array($roh['tage'] ?? null) ? array_values($roh['tage']) : [];
+        foreach (array_slice($tage, 0, $opt['tage']) as $t) {
+            if (!is_array($t)) {
+                continue;
+            }
+            $paket['tage'][] = [
+                'd'   => is_string($t['d'] ?? null) ? substr($t['d'], 0, 10) : '',
+                'wt'  => $this->kalenderText($t['wt'] ?? ''),
+                'sym' => $this->wetterSymbol($t['sym'] ?? ''),
+                'txt' => $this->kalenderText($t['txt'] ?? ''),
+                'max' => $this->wetterZahl($t['max'] ?? null),
+                'min' => $this->wetterZahl($t['min'] ?? null),
+                'rp'  => is_numeric($t['rp'] ?? null) ? (int) round((float) $t['rp']) : 0,
+                'rmm' => $this->wetterZahl($t['rmm'] ?? null) ?? 0.0,
+            ];
+        }
+        return $paket;
+    }
+
+    /** <topic>/wetter/<id> (retained, nur bei Aenderung, kacheln-6 3). */
+    private function wetterSenden(int $id, array $k, bool $erzwingen): void
+    {
+        $paket = $this->wetterPaket($this->optionen($k));
+        $json = (string) json_encode($paket, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
+        $hash = md5($json);
+        if (!$erzwingen && $this->GetBuffer('Wetter_' . $id) === $hash) {
+            return;
+        }
+        $this->SetBuffer('Wetter_' . $id, $hash);
+        $this->veroeffentlichen('wetter/' . $id, $json, true);
+    }
+
     // ------------------------------------------------------------------
     // Web-Editor (WebHook /hook/p4display_<InstanzID>)
     // ------------------------------------------------------------------
@@ -4312,6 +4440,46 @@ class ESP32P4Display extends IPSModule
             }
             $aus['werte'] = $w;
         }
+
+        // wetter (schnittstelle-kacheln-6.md 3); bei anderen Typen werden Reste aus einem Typwechsel verworfen
+        if ($typ === 'wetter') {
+            $wt = [];
+            $fehler = $this->wetterPruefen($o['wetter'] ?? [], $nr, $wt, $warnungen);
+            if ($fehler !== '') {
+                return $fehler;
+            }
+            $aus['wetter'] = $wt;
+        }
+        return '';
+    }
+
+    /** Prueft optionen.wetter = {"instanz", "tage"} (docs/schnittstelle-kacheln-6.md 3). */
+    private function wetterPruefen($w, string $nr, ?array &$aus, array &$warnungen): string
+    {
+        $aus = [];
+        if ($w === null) {
+            $w = [];
+        }
+        if (!is_array($w) || ($w !== [] && $this->istListe($w))) {
+            return $nr . ': Die Wetter-Angaben müssen ein Objekt sein.';
+        }
+        $instanz = $this->ganzzahl($w['instanz'] ?? 0);
+        if ($instanz === null || $instanz < 0) {
+            return $nr . ': Die Wetter-Instanz muss eine Objekt-ID sein.';
+        }
+        $tage = $this->ganzzahl($w['tage'] ?? 5);
+        if ($tage === null || $tage < 0 || $tage > self::WETTER_MAX_TAGE) {
+            return $nr . ': Wetter: 0 bis ' . self::WETTER_MAX_TAGE . ' Tage erlaubt (0 = nur „jetzt“).';
+        }
+        // fehlende Instanz nur als Warnung: Display zeigt dann "–" (kacheln-6 3/4)
+        if ($instanz === 0) {
+            $warnungen[] = $nr . ': keine Wetter-Instanz gewählt.';
+        } elseif (!$this->wetterInstanzOk($instanz)) {
+            $warnungen[] = $nr . ': keine Wetter-Instanz – #' . $instanz . ' ist keine Instanz des Moduls „Wetter (Open-Meteo)“.';
+        } elseif (!function_exists('WTR_Daten')) {
+            $warnungen[] = $nr . ': Das Modul „Wetter (Open-Meteo)“ ist nicht installiert (WTR_Daten fehlt).';
+        }
+        $aus = ['instanz' => $instanz, 'tage' => $tage];
         return '';
     }
 
@@ -4848,14 +5016,28 @@ class ESP32P4Display extends IPSModule
             }
         }
 
+        // Instanzen des Moduls "Wetter (Open-Meteo)" (leer, wenn nicht installiert; kacheln-6 3)
+        $wetter = [];
+        try {
+            $ids = @IPS_GetInstanceListByModuleID(self::WETTER_MODUL);
+        } catch (Throwable $e) {
+            $ids = [];
+        }
+        foreach (is_array($ids) ? $ids : [] as $wid) {
+            $wid = (int) $wid;
+            if (IPS_InstanceExists($wid)) {
+                $wetter[] = ['id' => $wid, 'name' => IPS_GetName($wid)];
+            }
+        }
+
         // Instanzen des Symcon-Moduls "Spotify" mit den Favoriten aus dem Profil (kacheln-4 2, 9)
         $spotify = [];
         foreach ($this->spotifyInstanzen() as $sid) {
             $spotify[] = ['id' => $sid, 'name' => IPS_GetName($sid), 'favoriten' => $this->spotifyProfilFavoriten($sid)];
         }
 
-        return ['raeume' => $raeume, 'kategorien' => $kategorien, 'kalender' => $kalender, 'spotify' => $spotify,
-            'objekte' => $objekte];
+        return ['raeume' => $raeume, 'kategorien' => $kategorien, 'kalender' => $kalender, 'wetter' => $wetter,
+            'spotify' => $spotify, 'objekte' => $objekte];
     }
 
     // ---- api=verlauf / api=vorschau ------------------------------------
@@ -4888,8 +5070,8 @@ class ESP32P4Display extends IPSModule
             return ['ok' => false, 'fehler' => 'Die gesendeten Daten sind kein gültiges JSON.'];
         }
         $typ = is_string($k['typ'] ?? null) ? $k['typ'] : '';
-        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender', 'spotify'], true)) {
-            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie, kalender und spotify.'];
+        if (!in_array($typ, ['energie', 'balken', 'linie', 'kalender', 'spotify', 'wetter'], true)) {
+            return ['ok' => false, 'fehler' => 'Vorschau nur für energie, balken, linie, kalender, spotify und wetter.'];
         }
         $optionen = [];
         $warnungen = [];
@@ -4917,6 +5099,16 @@ class ESP32P4Display extends IPSModule
                     return ['ok' => false, 'fehler' => 'Keine Spotify-Instanz gewählt.'];
                 }
                 $paket = $this->spotifyPaketHolen($inst, false);
+            } elseif ($typ === 'wetter') {
+                // ohne Instanz -> Fehler, Editor zeigt Beispieldaten
+                $inst = $this->wetterOptionen($optionen)['instanz'];
+                if (!$this->wetterInstanzOk($inst)) {
+                    return ['ok' => false, 'fehler' => 'Keine Wetter-Instanz gewählt.'];
+                }
+                if (!function_exists('WTR_Daten')) {
+                    return ['ok' => false, 'fehler' => 'Das Modul „Wetter (Open-Meteo)“ ist nicht installiert.'];
+                }
+                $paket = $this->wetterPaket($optionen);
             } else {
                 $paket = $this->kalenderPaket($optionen);
             }

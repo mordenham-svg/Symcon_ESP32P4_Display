@@ -32,11 +32,11 @@ const TYPEN = [
   ['balken', 'Balkendiagramm'], ['linie', 'Liniendiagramm'],
   ['kalender', 'Kalender'], ['kamera', 'Kamera'],
   ['spotify', 'Spotify'], ['spotify_fav', 'Spotify-Favorit'],
-  ['werte', 'Werte'],
+  ['werte', 'Werte'], ['wetter', 'Wetter'],
 ];
 // Kacheltypen mit eigener Zeichnung (Daten aus api=vorschau bzw. Kamerabild, werte: api=werte), ohne Kachel-Variable
 // (schnittstelle-kacheln-3.md 1, schnittstelle-kacheln-5.md)
-const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera', 'spotify', 'werte']);
+const SPEZIAL = new Set(['energie', 'balken', 'linie', 'kalender', 'kamera', 'spotify', 'werte', 'wetter']);
 const DIAGRAMM = new Set(['balken', 'linie']);
 const MINDEST = { energie: { b: 2, h: 2 }, balken: { b: 2, h: 1 }, linie: { b: 2, h: 1 }, kalender: { b: 1, h: 1 }, kamera: { b: 1, h: 1 },
   spotify: { b: 2, h: 1 }, spotify_fav: { b: 1, h: 1 } };
@@ -58,6 +58,8 @@ const KOPF_STANDARD = { zeigen: true, titel: true, temperatur: 0, uhr: true, sek
 // Kamera (5.1)
 const KAMERA_STANDARD = { url: '', benutzer: '', passwort: '', intervall: 10, vollbild_intervall: 2 };
 // Spotify (schnittstelle-kacheln-4.md 2)
+// Wetter (schnittstelle-kacheln-6.md 3): 0 = nur „jetzt“; Tagesspalten mind. ~70 px breit (4)
+const WETTER_MAX_TAGE = 7, WETTER_SPALTE = 70, WETTER_REGEN = 0x4aa3ff;
 const MAX_SPOTIFY_FAV = 12;
 const SPOTIFY_HINWEIS = 'Symcon-Modul Spotify installieren und registrieren (Premium nötig).';
 const MAX_ZUSTAENDE = 8;
@@ -328,7 +330,7 @@ let zustand = { seiten: [], kacheln: [], kopf: { ...KOPF_STANDARD } };   // Layo
 let instanz = { id: 0, name: '', topic: '' };
 let kopfTemp = '';                               // alter Modulstand: fertiger Temperaturtext statt Variablen-ID
 let gespeicherteKacheln = [];                    // Kacheln des zuletzt gespeicherten Layouts (Kamera: erst nach Speichern)
-let bibliothek = { raeume: [], kategorien: [], kalender: [], spotify: [], objekte: [] };
+let bibliothek = { raeume: [], kategorien: [], kalender: [], wetter: [], spotify: [], objekte: [] };
 let bibIndex = new Map();                        // id → Bibliotheksobjekt
 let katIndex = new Map();                        // Kategorie-ID → {id, name, pfad, eltern}
 let werte = {};                                  // Variablen-ID → {wert, an, zahl}
@@ -366,6 +368,7 @@ const energieStandard = (typ) => (typ === 'balken'
   ? { ansicht: 'strom', quellen: [] }
   : { modus: 'leistung', umschalten: true, co2: true, schwelle_w: 10, quellen: [] });
 const kalenderStandard = () => ({ instanz: (bibliothek.kalender[0] || {}).id || 0, tage: 7, max: 6 });
+const wetterStandard = () => ({ instanz: ((bibliothek.wetter || [])[0] || {}).id || 0, tage: 5 });
 const leereReihe = () => ({ variable: 0, name: '', farbe: -1, art: 'wert' });
 const diagrammStandard = () => ({ zeitraum: '24h', gestapelt: false, legende: true, reihen: Array.from({ length: MAX_REIHEN }, leereReihe) });
 // Werte-Kachel (schnittstelle-kacheln-5.md 2): im Editor immer genau 4 Reihen
@@ -482,6 +485,10 @@ function optionenNormal(roh) {
     const kal = istObjekt(o.kalender) ? o.kalender : {};
     o.kalender = { ...kal, instanz: ganz(kal.instanz, 0), tage: grenze(ganz(kal.tage, 7), 1, 31), max: grenze(ganz(kal.max, 6), 1, 20) };
   }
+  if (hat(o, 'wetter')) {
+    const w = istObjekt(o.wetter) ? o.wetter : {};
+    o.wetter = { ...w, instanz: Math.max(0, ganz(w.instanz, 0)), tage: grenze(ganz(w.tage, 5), 0, WETTER_MAX_TAGE) };
+  }
   if (hat(o, 'diagramm')) o.diagramm = diagrammNormal(o.diagramm);
   if (hat(o, 'werte')) o.werte = werteNormal(o.werte);
   if (hat(o, 'kamera')) o.kamera = kameraNormal(o.kamera);
@@ -525,13 +532,14 @@ function kachelNormal(roh) {
   return k;
 }
 
-/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera, spotify, werte) */
+/** Zum Typ gehörende Optionsblöcke anlegen (energie, diagramm, kalender, kamera, spotify, werte, wetter) */
 function typOptionen(k) {
   const o = k.optionen;
   if (k.typ === 'werte' && !o.werte) o.werte = werteStandard();
   if (k.typ === 'energie' && !o.energie) o.energie = energieStandard('energie');
   if (DIAGRAMM.has(k.typ) && !o.diagramm) o.diagramm = diagrammStandard();
   if (k.typ === 'kalender' && !o.kalender) o.kalender = kalenderStandard();
+  if (k.typ === 'wetter' && !o.wetter) o.wetter = wetterStandard();
   if (k.typ === 'kamera' && !o.kamera) o.kamera = kameraStandard();
   if (k.typ === 'spotify' && !o.spotify) o.spotify = spotifyStandard();
   if (k.typ === 'spotify_fav') {
@@ -919,6 +927,7 @@ function beispielPaket(k) {
   if (DIAGRAMM.has(k.typ)) return diagrammBeispiel(k);
   if (k.typ === 'kamera') return {};
   if (k.typ === 'spotify') return spotifyBeispiel();
+  if (k.typ === 'wetter') return wetterBeispiel(k);
   // kalender
   const t0 = new Date(); t0.setHours(0, 0, 0, 0);
   const s = (tag, h, m) => Math.floor(t0.getTime() / 1000) + tag * 86400 + h * 3600 + m * 60;
@@ -934,21 +943,43 @@ function beispielPaket(k) {
   return { v: 1, ts: Math.floor(jetzt), t };
 }
 
+/** Beispielpaket wetter (schnittstelle-kacheln-6.md 2), „tage“ auf optionen.wetter.tage gekürzt */
+function wetterBeispiel(k) {
+  const o = (k.optionen && k.optionen.wetter) || {};
+  const n = grenze(ganz(o.tage, 5), 0, WETTER_MAX_TAGE);
+  const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+  const roh = [   // Symbol, Text, Max, Min, Regen %, Regen mm
+    ['cloud-rain', 'Regen', 6.1, 2.0, 80, 4.2], ['cloud-sun', 'Teilweise bewölkt', 7.0, 1.5, 20, 0.0],
+    ['cloud', 'Bedeckt', 5.4, 0.8, 30, 0.3], ['sun', 'Klar', 3.2, -2.4, 0, 0.0],
+    ['snowflake', 'Schnee', 0.9, -3.1, 70, 2.5], ['cloud-showers-heavy', 'Starkregen', 8.3, 3.9, 90, 12.4],
+    ['cloud-sun', 'Überwiegend klar', 9.1, 4.2, 10, 0.0],
+  ];
+  const h = new Date();
+  const tage = roh.slice(0, n).map(([sym, txt, max, min, rp, rmm], i) => {
+    const d = new Date(h.getFullYear(), h.getMonth(), h.getDate() + i);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    return { d: iso, wt: WT[d.getDay()], sym, txt, max, min, rp, rmm };
+  });
+  return { v: 1, ts: Math.floor(Date.now() / 1000),
+    jetzt: { t: 4.3, g: 1.2, rh: 87, wind: 14, n: 0.2, code: 61, sym: 'cloud-rain', txt: 'Regen' }, tage };
+}
+
 /** Hat die Kachel Datenquellen, für die sich eine Abfrage lohnt? */
 function hatQuellen(k) {
   const o = k.optionen || {};
   if (k.typ === 'kalender') return !!(o.kalender && o.kalender.instanz > 0);
+  if (k.typ === 'wetter') return !!(o.wetter && o.wetter.instanz > 0);
   if (DIAGRAMM.has(k.typ)) return belegteReihen(k).length > 0;
   if (k.typ === 'kamera') return false;
   if (k.typ === 'spotify') return spotifyInstanzDa(o.spotify && o.spotify.instanz);
   return ((o.energie && o.energie.quellen) || []).some((q) => q.variable > 0);
 }
 
-/** Paket für energie/balken/linie/kalender/spotify: echte Daten aus api=vorschau, sonst Beispiel */
+/** Paket für energie/balken/linie/kalender/spotify/wetter: echte Daten aus api=vorschau, sonst Beispiel */
 function vorschauDaten(k) {
   if (!geladen || !hatQuellen(k)) return { paket: beispielPaket(k), beispiel: true, fehler: '' };
   const o = k.optionen || {};
-  const key = JSON.stringify([k.typ, k.typ === 'kalender' ? o.kalender : k.typ === 'spotify' ? o.spotify.instanz : DIAGRAMM.has(k.typ)
+  const key = JSON.stringify([k.typ, k.typ === 'kalender' ? o.kalender : k.typ === 'wetter' ? o.wetter : k.typ === 'spotify' ? o.spotify.instanz : DIAGRAMM.has(k.typ)
     ? [o.diagramm.zeitraum, o.diagramm.gestapelt, belegteReihen(k).map((r) => [r.variable, r.name, r.art])] : o.energie]);
   let c = vorschauCache.get(key);
   if (!c || (!c.laeuft && Date.now() - c.zeit > VORSCHAU_ALTER)) {
@@ -1444,7 +1475,106 @@ function werteInhalt(k, B, H, f) {
   return [box];
 }
 
-/** energie / balken / linie / kalender / kamera / spotify / werte */
+/** wetter (kacheln-6 4): 1 × 1 Symbol, Temperatur, Text; breiter als hoch (b > h): links „jetzt“, rechts Tagesspalten
+ *  (so viele, wie mit ≥ 70 px passen); sonst oben „jetzt“ groß, darunter Tageszeilen. Ohne Daten: Symbol cloud, „–“ */
+function wetterInhalt(k, p, B, H, f) {
+  const j = istObjekt(p.jetzt) ? p.jetzt : null;
+  const tage = (Array.isArray(p.tage) ? p.tage : []).filter(istObjekt);
+  const zahlDa = (z) => z !== null && z !== undefined && z !== '' && Number.isFinite(Number(z));
+  const grad = (z) => (zahlDa(z) ? dez(Number(z), 1) + '°' : '–');
+  const gradGanz = (z) => (zahlDa(z) ? (Math.round(Number(z)) || 0) + '°' : '–');
+  const sym = (name) => glyphe(symbolCode(name) || symbolCode('cloud'));
+  const regen = (t) => (zahlDa(t.rp) && Number(t.rp) >= 10 ? Math.round(Number(t.rp)) + ' %' : '');
+  const temp = grad(j && j.t);
+  const txt = j ? String(j.txt || '') : '';
+  const gefuehlt = j && zahlDa(j.g) ? 'gefühlt ' + grad(j.g) : '';
+
+  const box = el('div', { class: 'dv-wetter' });
+  const titel = titelZeile(k, f);
+  if (titel) box.append(titel);
+  const th = titel ? Math.round(titelPx(f) * ZEILE_TEXT) + 4 : 0;
+  const innenB = Math.max(10, B - 32), innenH = Math.max(10, H - 16 - th);
+  const flaeche = el('div', { class: 'dv-wetter-flaeche', style: { top: (8 + th) + 'px' } });
+  box.append(flaeche);
+  const klein = grenze(Math.round(Math.min(innenH * 0.1, innenB * 0.07)), 14, 24);
+
+  // „jetzt“: Symbol + Temperatur, so groß, dass beides in breite × hoehe passt (zeilen = weitere Textzeilen)
+  const jetztKopf = (breite, hoehe, zeilen, nebeneinander) => {
+    let spx = grenze(Math.round(hoehe * (nebeneinander ? 0.5 : 0.4)), 16, 140);
+    let tpx = grenze(Math.round(spx * (nebeneinander ? 0.75 : 0.6)), 14, 96);
+    const passt = () => {
+      const h = nebeneinander ? Math.max(zeilenHoehe(spx, ZEILE_SYM), zeilenHoehe(tpx))
+        : zeilenHoehe(spx, ZEILE_SYM) + zeilenHoehe(tpx);
+      const b = nebeneinander ? spx * 1.3 + 8 + textBreite(temp, tpx) : Math.max(spx * 1.3, textBreite(temp, tpx));
+      return h + zeilen * zeilenHoehe(klein) <= hoehe && b <= breite;
+    };
+    while ((spx > 16 || tpx > 14) && !passt()) { spx = Math.max(16, Math.round(spx * 0.9)); tpx = Math.max(14, Math.round(tpx * 0.9)); }
+    return el('div', { class: 'dv-wetter-jk' + (nebeneinander ? ' neben' : '') },
+      el('span', { class: 'dv-wetter-sym', text: sym(j && j.sym), style: { fontSize: spx + 'px' } }),
+      el('span', { class: 'dv-wetter-temp', text: temp, style: { fontSize: tpx + 'px' } }));
+  };
+  const zeile = (text, cls = '') => (text ? el('div', { class: 'dv-wetter-z ' + cls, text, style: { fontSize: klein + 'px' } }) : null);
+
+  // 1 × 1: großes Symbol, darunter Temperatur, darunter Zustandstext (gekürzt)
+  if (k.b === 1 && k.h === 1) {
+    flaeche.append(el('div', { class: 'dv-wetter-jetzt mitte' }, jetztKopf(innenB, innenH, txt ? 1 : 0, false), zeile(txt)));
+    return [box];
+  }
+
+  // breiter als hoch: links „jetzt“, rechts Tagesspalten
+  if (k.b > k.h) {
+    const links = Math.round(Math.min(innenB * 0.45, Math.max(150, innenH * 1.2)));
+    const n = Math.max(0, Math.min(tage.length, Math.floor((innenB - links - 12) / WETTER_SPALTE)));
+    const lb = n ? links : innenB;
+    const zeilen = (txt ? 1 : 0) + (gefuehlt ? 1 : 0);
+    flaeche.append(el('div', { class: 'dv-wetter-jetzt', style: { width: lb + 'px' } },
+      jetztKopf(lb, innenH, zeilen, true), zeile(txt), zeile(gefuehlt, 'blass')));
+    if (n) {
+      // Spalte: Wochentag, Symbol, Max, Min, Regen % – Schrift so, dass 4 Textzeilen + Symbol in die Höhe passen
+      let cpx = grenze(Math.round(innenH * 0.12), 11, 26);
+      let spx = grenze(Math.round(cpx * 1.6), 14, 48);
+      while (cpx > 11 && 4 * zeilenHoehe(cpx) + zeilenHoehe(spx, ZEILE_SYM) > innenH) { cpx--; spx = grenze(Math.round(cpx * 1.6), 14, 48); }
+      const spalten = el('div', { class: 'dv-wetter-spalten', style: { left: (lb + 12) + 'px' } });
+      for (const t of tage.slice(0, n)) {
+        spalten.append(el('div', { class: 'dv-wetter-spalte', style: { fontSize: cpx + 'px' }, title: String(t.txt || '') },
+          el('div', { class: 'dv-wetter-wt', text: String(t.wt || '') }),
+          el('div', { class: 'dv-wetter-sym', text: sym(t.sym), style: { fontSize: spx + 'px' } }),
+          el('div', { class: 'dv-wetter-max', text: gradGanz(t.max) }),
+          el('div', { class: 'dv-wetter-min', text: gradGanz(t.min) }),
+          el('div', { class: 'dv-wetter-regen', text: regen(t) || ' ', style: { color: hex(WETTER_REGEN) } })));
+      }
+      flaeche.append(spalten);
+    }
+    return [box];
+  }
+
+  // höher als breit / 2 × 2 und größer: oben „jetzt“ groß, darunter Tageszeilen
+  const details = [gefuehlt, j && zahlDa(j.rh) ? Math.round(Number(j.rh)) + ' %' : '', j && zahlDa(j.wind) ? Math.round(Number(j.wind)) + ' km/h' : '']
+    .filter(Boolean).join(' · ');
+  const zpx = grenze(Math.round(innenB * 0.065), 14, 26);
+  const zeileH = zeilenHoehe(zpx) + 8;
+  const obenH = Math.round(innenH * (tage.length ? 0.45 : 1));
+  const zeilen = (txt ? 1 : 0) + (details ? 1 : 0);
+  flaeche.append(el('div', { class: 'dv-wetter-jetzt mitte', style: { height: obenH + 'px' } },
+    jetztKopf(innenB, obenH, zeilen, true), zeile(txt), zeile(details, 'blass')));
+  const n = Math.max(0, Math.min(tage.length, Math.floor((innenH - obenH - 4) / zeileH)));
+  if (n) {
+    const liste = el('div', { class: 'dv-wetter-liste', style: { top: (obenH + 4) + 'px', fontSize: zpx + 'px' } });
+    for (const t of tage.slice(0, n)) {
+      liste.append(el('div', { class: 'dv-wetter-zeile', style: { height: zeileH + 'px' }, title: String(t.txt || '') },
+        el('span', { class: 'dv-wetter-wt', text: String(t.wt || '') }),
+        el('span', { class: 'dv-wetter-sym', text: sym(t.sym) }),
+        el('span', { class: 'dv-wetter-regen', text: regen(t), style: { color: hex(WETTER_REGEN) } }),
+        el('span', { class: 'dv-wetter-mm' },
+          el('span', { class: 'dv-wetter-min', text: gradGanz(t.min) }), ' – ',
+          el('span', { class: 'dv-wetter-max', text: gradGanz(t.max) }))));
+    }
+    flaeche.append(liste);
+  }
+  return [box];
+}
+
+/** energie / balken / linie / kalender / kamera / spotify / werte / wetter */
 function spezialElement(k, breite, hoehe, f) {
   const bg = k.farbe >= 0 ? k.farbe : FARBE_KACHEL;
   const tf = textFarbe(bg);
@@ -1463,9 +1593,10 @@ function spezialElement(k, breite, hoehe, f) {
   const p = istObjekt(d.paket) ? d.paket : {};
   const inhalt = k.typ === 'energie' ? energieInhalt(k, p, breite, hoehe, f, tf)
     : k.typ === 'spotify' ? spotifyInhalt(k, p, breite, hoehe, f, !d.beispiel)
-      : DIAGRAMM.has(k.typ) ? diagrammInhalt(k, p, breite, hoehe, f, tf) : kalenderInhalt(k, p, breite, hoehe, f);
+      : k.typ === 'wetter' ? wetterInhalt(k, p, breite, hoehe, f)
+        : DIAGRAMM.has(k.typ) ? diagrammInhalt(k, p, breite, hoehe, f, tf) : kalenderInhalt(k, p, breite, hoehe, f);
   e.append(...inhalt.filter(Boolean));
-  const belegt = k.typ === 'kalender' || k.typ === 'spotify' || hatQuellen(k);
+  const belegt = k.typ === 'kalender' || k.typ === 'spotify' || k.typ === 'wetter' || hatQuellen(k);
   if (d.beispiel && belegt) e.append(el('div', { class: 'dv-beispiel', text: 'Beispiel', title: d.fehler || 'Beispieldaten (keine Antwort von Symcon)' }));
   return e;
 }
@@ -1841,6 +1972,8 @@ const VORLAGEN = [
     kachel: () => ({ typ: 'linie', text: 'Verlauf', b: 2, optionen: { diagramm: diagrammStandard() } }) },
   { name: 'Kalender', info: 'Termine einer Kalender-Instanz', symbol: 'calendar-days',
     kachel: () => ({ typ: 'kalender', text: 'Termine', symbol: 'calendar-days', b: 2, optionen: { kalender: kalenderStandard() } }) },
+  { name: 'Wetter', info: 'jetzt + Vorhersage', symbol: 'cloud-sun',
+    kachel: () => ({ typ: 'wetter', text: '', symbol: 'cloud-sun', b: 2, optionen: { wetter: wetterStandard() } }) },
   { name: 'Kamera', info: 'Standbild, Antippen = Vollbild', symbol: 'camera',
     kachel: () => ({ typ: 'kamera', text: '', symbol: 'camera', b: 2, optionen: { kamera: kameraStandard() } }) },
   { name: 'Spotify', info: 'Titel, Cover, Tasten, Vollbild', symbol: 'music',
@@ -2680,6 +2813,30 @@ function kalenderAbschnitt(c, k) {
   if (d.beispiel && d.fehler) c.append(el('div', { class: 'feld-warnung', text: `Vorschau zeigt Beispieldaten (${d.fehler})` }));
 }
 
+/** Wetter (schnittstelle-kacheln-6.md 3): Instanz des Moduls „Wetter (Open-Meteo)“, Anzahl Tage 0–7 */
+function wetterAbschnitt(c, k) {
+  c.append(el('div', { class: 'einst-abschnitt', text: 'Wetter' }));
+  const w = k.optionen.wetter || wetterStandard();
+  const block = (fn, gruppe) => kachelSetzen(k, () => { fn(k.optionen.wetter = k.optionen.wetter || wetterStandard()); }, gruppe, ['einst']);
+  const liste = bibliothek.wetter || [];
+  const wahl = el('select', { onchange: (e) => block((x) => { x.instanz = ganz(e.target.value, 0); }) },
+    el('option', { value: '0', text: liste.length ? '– Wetter-Instanz wählen –' : '– keine Wetter-Instanz vorhanden –', selected: !w.instanz }),
+    liste.map((x) => el('option', { value: String(x.id), text: `${x.name} (#${x.id})`, selected: x.id === w.instanz })));
+  if (w.instanz > 0 && !liste.some((x) => x.id === w.instanz)) {
+    wahl.append(el('option', { value: String(w.instanz), text: `#${w.instanz} (fehlt)`, selected: true }));
+  }
+  c.append(feld('Wetter-Instanz', wahl));
+  if (!liste.length) c.append(el('div', { class: 'feld-warnung', text: 'Keine Wetter-Instanz gefunden. In Symcon eine Instanz des Moduls „Wetter (Open-Meteo)“ anlegen.' }));
+  else if (!w.instanz || !liste.some((x) => x.id === w.instanz)) c.append(el('div', { class: 'feld-warnung', text: 'Ohne gültige Wetter-Instanz zeigt das Display nur „–“.' }));
+  const tage = el('select', { onchange: (e) => block((x) => { x.tage = grenze(ganz(e.target.value, 5), 0, WETTER_MAX_TAGE); }) },
+    Array.from({ length: WETTER_MAX_TAGE + 1 }, (_, i) => el('option', { value: String(i),
+      text: i === 0 ? '0 (nur „jetzt“)' : i === 1 ? '1 (heute)' : `${i} Tage`, selected: i === w.tage })));
+  c.append(feld('Vorhersage (Tage)', tage));
+  c.append(el('p', { class: 'einst-hinweis klein', text: 'Breiter als hoch: links „jetzt“, rechts so viele Tage, wie nebeneinander passen. Höher als breit: Tage als Zeilen. 1 × 1: nur „jetzt“.' }));
+  const d = vorschauDaten(k);
+  if (d.beispiel && d.fehler) c.append(el('div', { class: 'feld-warnung', text: `Vorschau zeigt Beispieldaten (${d.fehler})` }));
+}
+
 /** Variablenfeld mit Suche und Ablage (Ziehen aus der Bibliothek) */
 function variablenFeld(aktuell, onwahl, filter = null, worte = null) {
   return ablageZiel(objektwahl(aktuell, 'variable', onwahl, filter, worte), (o) => {
@@ -3073,6 +3230,7 @@ function renderEinstellungen() {
   if (k.typ === 'energie') energieAbschnitt(c, k);
   if (DIAGRAMM.has(k.typ)) diagrammAbschnitt(c, k);
   if (k.typ === 'kalender') kalenderAbschnitt(c, k);
+  if (k.typ === 'wetter') wetterAbschnitt(c, k);
   if (k.typ === 'kamera') kameraAbschnitt(c, k);
   if (k.typ === 'spotify' || k.typ === 'spotify_fav') spotifyAbschnitt(c, k);
   if (k.typ === 'werte') werteAbschnitt(c, k);
@@ -3313,6 +3471,9 @@ async function laden() {
         .map((x) => ({ id: Number(x.id), name: String(x.name == null ? '' : x.name), pfad: String(x.pfad || x.name || ''), eltern: ganz(x.eltern, 0) }))
         .sort((a, b) => a.pfad.localeCompare(b.pfad, 'de')),
       kalender: (Array.isArray(bv.kalender) ? bv.kalender : []).filter((x) => x && Number(x.id) > 0)
+        .map((x) => ({ id: Number(x.id), name: String(x.name == null ? '' : x.name) })),
+      // Instanzen des Moduls „Wetter (Open-Meteo)“ (schnittstelle-kacheln-6.md 3)
+      wetter: (Array.isArray(bv.wetter) ? bv.wetter : []).filter((x) => x && Number(x.id) > 0)
         .map((x) => ({ id: Number(x.id), name: String(x.name == null ? '' : x.name) })),
       // Spotify-Instanzen mit Favoriten aus dem Profil (kacheln-4 2, 9)
       spotify: (Array.isArray(bv.spotify) ? bv.spotify : []).filter((x) => x && Number(x.id) > 0)

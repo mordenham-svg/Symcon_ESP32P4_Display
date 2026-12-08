@@ -6,10 +6,10 @@ Bildet den WebHook des Moduls nach (siehe docs/editor-schnittstelle.md):
         ?datei=<pfad>     Datei aus ESP32P4Display/editor/
         ?api=laden        Layout
         ?api=speichern    POST, validiert und speichert NUR im Speicher (Ausgabe auf der Konsole)
-        ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses (mit kategorien, kat, kalender)
+        ?api=bibliothek   Objekte eines Beispiel-Einfamilienhauses (mit kategorien, kat, kalender, wetter)
         ?api=werte&ids=…  aktuelle Werte (Temperaturen/Leistung schwanken leicht)
         ?api=verlauf&id=…&stunden=1|6|24|168   erzeugte Trendkurve (48 Punkte 0–1000)
-        ?api=vorschau     POST, eine Kachel (energie/balken/linie/kalender/spotify) -> Beispielpaket wie fuers Display
+        ?api=vorschau     POST, eine Kachel (energie/balken/linie/kalender/spotify/wetter) -> Beispielpaket wie fuers Display
         ?kamera=<index>&b=..&h=..   Kamerabild der Kachel <index> (0-basiert) als festes Test-JPEG
         ?cover=<index>&b=..&h=..    Spotify-Cover der Kachel <index> (0-basiert) als festes Test-JPEG
 
@@ -54,9 +54,9 @@ CONTENT_TYPES = {
     ".png": "image/png",
 }
 TYPEN = {"schalter", "taster", "dimmer", "anzeige", "frei", "energie", "balken", "linie", "kalender", "kamera",
-         "spotify", "spotify_fav", "werte"}
+         "spotify", "spotify_fav", "werte", "wetter"}
 OHNE_VARIABLE = {"frei", "energie", "balken", "linie", "kalender", "kamera", "taster",
-                 "spotify", "spotify_fav", "werte"}   # Variable nicht noetig
+                 "spotify", "spotify_fav", "werte", "wetter"}   # Variable nicht noetig
 ZUSTAND_OPS = {"=", "!=", "<", "<=", ">", ">=", "*"}
 TREND_STUNDEN = {0, 1, 6, 24, 168}
 # Instanzen des Moduls „Kalender“ (schnittstelle-kacheln-2.md 3.1)
@@ -69,6 +69,21 @@ SPOTIFY = [{"id": 34567, "name": "Spotify", "favoriten": [
     {"uri": "spotify:show:4rOoJ6Egrf8K2IrywzwOMk", "name": "Podcast"},
 ]}]
 SPOTIFY_MAX_FAV = 12
+# Instanzen des Moduls „Wetter (Open-Meteo)“ (schnittstelle-kacheln-6.md 3); „Ferienhaus“ ohne Abruf (jetzt: null)
+WETTER = [{"id": 45678, "name": "Wetter Zuhause"}, {"id": 45683, "name": "Wetter Ferienhaus"}]
+WETTER_OHNE_DATEN = {45683}
+WETTER_MAX_TAGE = 7
+# Open-Meteo-Antwort (current/daily wie in Wetter/module.php abgefragt), Werte einer echten Antwort nachgebildet;
+# die Tage werden ab heute gezaehlt
+OPEN_METEO = {
+    "current": {"temperature_2m": 0.4, "apparent_temperature": -2.6, "relative_humidity_2m": 100,
+                "weather_code": 45, "is_day": 0, "precipitation": 0.0, "wind_speed_10m": 6.1},
+    "daily": {"weather_code": [61, 80, 2, 95, 3, 77, 71],
+              "temperature_2m_max": [7.2, 6.8, 7.1, 4.1, 2.8, 0.9, 3.5],
+              "temperature_2m_min": [0.1, 0.2, 1.3, 0.6, -0.6, -0.3, 0.1],
+              "precipitation_probability_max": [100, 100, 9, 74, 30, 26, 31],
+              "precipitation_sum": [1.1, 8.9, 0.0, 3.0, 0.3, 0.6, 0.3]},
+}
 # Variablen in diesen Räumen gelten als nicht archiviert (verlauf -> Fehler)
 NICHT_ARCHIVIERT = {"Hobbyraum", "Vorratsraum"}
 # Diagramme (schnittstelle-kacheln-3.md 3): Zeitraum -> (Anzahl, Intervall s) fuer balken / linie
@@ -590,6 +605,19 @@ def musik_seite(seite, pos):
     return kacheln
 
 
+def wetter_seite(seite, pos):
+    """Kacheln der Beispielseite „Wetter“ (schnittstelle-kacheln-6.md 4); pos: Name -> (x, y, b, h).
+    breit = 2 x 1 (5 Tage), eins = 1 x 1, hoch = 1 x 2 (höher als breit), gross = 2 x 2, leer = Instanz ohne Abruf."""
+    inst, ohne = WETTER[0]["id"], WETTER[1]["id"]
+    texte = {"breit": "", "eins": "", "hoch": "Vorhersage", "gross": "Wetter", "leer": "Ferienhaus"}
+    tage = {"breit": 5, "eins": 0, "hoch": 5, "gross": 7, "leer": 3}
+    kacheln = []
+    for name, (x, y, b, h) in pos.items():
+        kacheln.append(freie_kachel(seite, x, y, "wetter", texte[name], b=b, h=h, symbol="cloud-sun", optionen={
+            "wetter": {"instanz": ohne if name == "leer" else inst, "tage": tage[name]}}))
+    return kacheln
+
+
 LAYOUT = {
     "seiten": [
         {"name": "Start", "spalten": 2, "zeilen": 4},
@@ -598,6 +626,7 @@ LAYOUT = {
         {"name": "Energie & Termine", "spalten": 2, "zeilen": 5},
         {"name": "Diagramme", "spalten": 2, "zeilen": 4},
         {"name": "Musik", "spalten": 2, "zeilen": 4},
+        {"name": "Wetter", "spalten": 2, "zeilen": 5},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -617,6 +646,8 @@ LAYOUT = {
         *energie_seite(3, {"energie": (0, 0), "balken": (0, 2), "kalender": (0, 3), "frei": (0, 4), "frei2": (1, 4)}),
         *diagramm_seite(4, {"balken": (0, 0), "linie": (0, 1), "kamera": (0, 2)}),
         *musik_seite(5, {"spotify": (0, 0), "fav1": (0, 2), "fav2": (1, 2), "klein": (0, 3)}),
+        *wetter_seite(6, {"breit": (0, 0, 2, 1), "eins": (0, 1, 1, 1), "hoch": (1, 1, 1, 2), "leer": (0, 2, 1, 1),
+                          "gross": (0, 3, 2, 2)}),
     ],
 }
 
@@ -629,6 +660,7 @@ LAYOUT_LCD4B = {
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 4},
         {"name": "Diagramme", "spalten": 4, "zeilen": 4},
         {"name": "Musik", "spalten": 3, "zeilen": 3},
+        {"name": "Wetter", "spalten": 3, "zeilen": 3},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -652,6 +684,7 @@ LAYOUT_LCD4B = {
         *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
         *diagramm_seite(4, {"balken": (0, 0), "linie": (2, 0), "kamera": (0, 1)}),
         *musik_seite(5, {"spotify": (0, 0), "fav1": (2, 0), "fav2": (2, 1), "klein": (0, 2)}),
+        *wetter_seite(6, {"breit": (0, 0, 2, 1), "eins": (2, 0, 1, 1), "gross": (0, 1, 2, 2), "hoch": (2, 1, 1, 2)}),
     ],
 }
 
@@ -664,6 +697,7 @@ LAYOUT_QUER = {
         {"name": "Energie & Termine", "spalten": 4, "zeilen": 3},
         {"name": "Diagramme", "spalten": 4, "zeilen": 3},
         {"name": "Musik", "spalten": 4, "zeilen": 3},
+        {"name": "Wetter", "spalten": 4, "zeilen": 3},
     ],
     "kacheln": [
         kachel(0, 0, 0, "Wohnzimmer", "Deckenlicht", "schalter", text="Wohnzimmer"),
@@ -696,6 +730,8 @@ LAYOUT_QUER = {
         *energie_seite(3, {"energie": (0, 0), "balken": (2, 0), "kalender": (2, 1), "frei": (0, 2), "frei2": (1, 2)}),
         *diagramm_seite(4, {"balken": (0, 0), "linie": (2, 0), "kamera": (0, 1)}),
         *musik_seite(5, {"spotify": (0, 0), "fav1": (2, 0), "fav2": (3, 0), "klein": (2, 1)}),
+        *wetter_seite(6, {"breit": (0, 0, 2, 1), "eins": (2, 0, 1, 1), "leer": (3, 0, 1, 1), "gross": (0, 1, 2, 2),
+                          "hoch": (2, 1, 1, 2)}),
     ],
 }
 
@@ -875,6 +911,23 @@ def optionen_pruefen(i, opt, typ, warnungen):
             opt = {**opt, "spotify": {"instanz": inst, "intervall": iv, "cover": cover, "favoriten": liste}}
     elif "spotify" in opt:
         opt = {k: v for k, v in opt.items() if k != "spotify"}   # wie Modul: Reste nach Typwechsel verwerfen
+    if typ == "wetter":
+        # schnittstelle-kacheln-6.md 3: {"instanz", "tage" 0-7}; fehlende Instanz nur Warnung
+        w = opt.get("wetter") or {}
+        if not isinstance(w, dict):
+            return None, f"Kachel {i}: Die Wetter-Angaben müssen ein Objekt sein."
+        inst, tage = w.get("instanz", 0), w.get("tage", 5)
+        if not ist_int(inst) or inst < 0:
+            return None, f"Kachel {i}: Die Wetter-Instanz muss eine Objekt-ID sein."
+        if not ist_int(tage) or not 0 <= tage <= WETTER_MAX_TAGE:
+            return None, f"Kachel {i}: Wetter: 0 bis {WETTER_MAX_TAGE} Tage erlaubt (0 = nur „jetzt“)."
+        if inst == 0:
+            warnungen.append(f"Kachel {i}: keine Wetter-Instanz gewählt.")
+        elif not any(x["id"] == inst for x in WETTER):
+            warnungen.append(f"Kachel {i}: keine Wetter-Instanz – #{inst} ist keine Instanz des Moduls „Wetter (Open-Meteo)“.")
+        opt = {**opt, "wetter": {"instanz": inst, "tage": tage}}
+    elif "wetter" in opt:
+        opt = {k: v for k, v in opt.items() if k != "wetter"}   # wie Modul: Reste nach Typwechsel verwerfen
     return opt, None
 
 
@@ -1224,7 +1277,66 @@ def vorschau(k):
         return kalender_paket(opt.get("kalender") or {})
     if typ == "spotify":
         return spotify_paket(opt.get("spotify") or {})
+    if typ == "wetter":
+        return wetter_paket(opt.get("wetter") or {})
     return None, f"Keine Vorschau für Typ „{typ}“"
+
+
+def wmo(code, tag=True):
+    """WMO-Code -> (deutscher Text, Symbol) wie Wetter/module.php (schnittstelle-kacheln-6.md 1)."""
+    if code == 0:
+        return "Klar", "sun" if tag else "moon"
+    if code in (1, 2):
+        return ("Überwiegend klar" if code == 1 else "Teilweise bewölkt"), "cloud-sun" if tag else "cloud-moon"
+    if code == 3:
+        return "Bedeckt", "cloud"
+    if code in (45, 48):
+        return "Nebel", "smog"
+    if code in (51, 53, 55, 56, 57):
+        return "Nieselregen", "cloud-rain"
+    if code in (61, 63, 66, 80, 81):
+        return "Regen", "cloud-rain"
+    if code in (65, 67, 82):
+        return "Starkregen", "cloud-showers-heavy"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "Schnee", "snowflake"
+    if code in (95, 96, 99):
+        return "Gewitter", "cloud-bolt"
+    return "—", "cloud"
+
+
+def wetter_daten(inst):
+    """Wie WTR_Daten() (schnittstelle-kacheln-6.md 2) aus OPEN_METEO; Instanz ohne Abruf -> jetzt null, tage []."""
+    if inst in WETTER_OHNE_DATEN:
+        return {"v": 1, "ts": 0, "jetzt": None, "tage": []}
+    jetzt = int(time.time())
+    c, d = OPEN_METEO["current"], OPEN_METEO["daily"]
+    txt, sym = wmo(c["weather_code"], c["is_day"] != 0)
+    aus = {"v": 1, "ts": jetzt - jetzt % 900, "jetzt": {
+        "t": round(c["temperature_2m"], 1), "g": round(c["apparent_temperature"], 1),
+        "rh": int(round(c["relative_humidity_2m"])), "wind": int(round(c["wind_speed_10m"])),
+        "n": round(c["precipitation"], 1), "code": c["weather_code"], "sym": sym, "txt": txt}, "tage": []}
+    heute = datetime.now().date()
+    for n, code in enumerate(d["weather_code"]):
+        tag = heute + timedelta(days=n)
+        txt, sym = wmo(code, True)
+        aus["tage"].append({"d": tag.isoformat(), "wt": ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][tag.weekday()],
+                            "sym": sym, "txt": txt, "max": round(d["temperature_2m_max"][n], 1),
+                            "min": round(d["temperature_2m_min"][n], 1),
+                            "rp": int(d["precipitation_probability_max"][n]), "rmm": round(d["precipitation_sum"][n], 1)})
+    return aus
+
+
+def wetter_paket(w):
+    """Paket wie MQTT wetter/<id> (schnittstelle-kacheln-6.md 3): WTR_Daten, tage auf optionen.wetter.tage gekuerzt."""
+    inst = w.get("instanz", 0) if isinstance(w, dict) else 0
+    if not any(x["id"] == inst for x in WETTER):
+        return None, "Keine Wetter-Instanz gewählt."
+    tage = w.get("tage", 5)
+    tage = max(0, min(WETTER_MAX_TAGE, tage if ist_int(tage) else 5))
+    p = wetter_daten(inst)
+    p["tage"] = p["tage"][:tage]
+    return p, None
 
 
 def spotify_paket(sp):
@@ -1356,7 +1468,7 @@ class Handler(BaseHTTPRequestHandler):
                     objekte.append(e)
                 raeume = sorted({o["raum"] for o in OBJEKTE if o["raum"]}, key=str.casefold)
             return self.senden(200, {"raeume": raeume, "kategorien": KATEGORIEN, "kalender": KALENDER,
-                                     "spotify": SPOTIFY, "objekte": objekte})
+                                     "wetter": WETTER, "spotify": SPOTIFY, "objekte": objekte})
         if api == "verlauf":
             vid = q.get("id", [""])[0]
             stunden = q.get("stunden", ["24"])[0]
