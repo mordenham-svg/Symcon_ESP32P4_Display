@@ -50,6 +50,8 @@ Mit `teil = "schnitt"` und `schnitt_x` (15 = Haken, 40 = Lasche unten, 11.5 = Di
 | `lcd8` – ESP32-P4-WIFI6-Touch-LCD-8 (800×1280) | `idf.py -B build_lcd8 -DBOARD=lcd8 build` | `build_lcd8/wanddisplay-8.bin` |
 | `lcd10` – ESP32-P4-WIFI6-Touch-LCD-10.1 (800×1280) | `idf.py -B build_lcd10 -DBOARD=lcd10 build` | `build_lcd10/wanddisplay-10.bin` |
 
+Die Firmware-Version ist der Zeitpunkt des Builds (z. B. `2026.12.09-0815`); jeder Build bekommt eine neue Nummer, daran erkennt Symcon beim Firmware-Update neue Dateien. Feste Version: `idf.py -DPROJECT_VER=1.2.3 build`.
+
 Das Board-Paket kommt aus `firmware/boards/<board>/wd_board`. Nach dem Wechsel des Boards in einem Build-Ordner oder nach Kconfig-Änderungen `reconfigure` voranstellen (z. B. `idf.py -B build_lcd7 -DBOARD=lcd7 reconfigure build`).
 
 **Ausrichtung:** Die Panels sind hochkant; 7"/8"/10,1" laufen standardmäßig quer (1280 × 720 bzw. 1280 × 800). Die Ausrichtung wird in der Symcon-Instanz gewählt; ändert sie sich, speichert das Display sie und startet kurz neu. Drehrichtung umkehren: Option `WD_ROTATE_180`. Friert die Anzeige quer ein, den PPA-Patch aus `esp_lvgl_adapter` auf ESP-IDF anwenden (bekannter Fehler bei 90°/270°). Das Update über die Webseite nimmt nur Dateien für das eigene Board an. Das Display meldet sein Modell im `hallo` an Symcon; passt es nicht zum Displaytyp der Instanz, zeigt das Modul eine Warnung.

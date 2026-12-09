@@ -51,6 +51,27 @@ else()
 endif()
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/boards/${BOARD}/wd_board")
 
+# Firmware-Version = Zeitpunkt des Builds, z. B. "2026.12.09-0815" (steht in der
+# .bin, wird im "hallo" gemeldet; Symcon erkennt daran neue Firmware).
+# Feste Version möglich mit: idf.py -DPROJECT_VER=1.2.3 build
+if(NOT DEFINED PROJECT_VER)
+    string(TIMESTAMP PROJECT_VER "%Y.%m.%d-%H%M")
+endif()
+message(STATUS "Wanddisplay-Firmware-Version: ${PROJECT_VER}")
+# Die Version wird nur beim Konfigurieren ermittelt. Damit jeder Build eine
+# frische Nummer bekommt, berührt der Build am Ende eine Stempeldatei, von der
+# die Konfiguration abhängt -> der nächste Build konfiguriert neu.
+set(WD_STEMPEL "${CMAKE_BINARY_DIR}/wd_version.stempel")
+if(NOT EXISTS "${WD_STEMPEL}")
+    file(TOUCH "${WD_STEMPEL}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WD_STEMPEL}")
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(DEPENDENCIES_LOCK "${WD_LOCK}")
 project(${WD_PROJEKT})
+
+add_custom_target(wd_version_stempel ALL
+    COMMAND ${CMAKE_COMMAND} -E touch "${WD_STEMPEL}"
+    DEPENDS app
+    COMMENT "Versionsstempel für den nächsten Build")
