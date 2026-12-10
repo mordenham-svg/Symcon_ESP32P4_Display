@@ -4091,6 +4091,12 @@ class ESP32P4Display extends IPSModule
             'zeit'    => (int) ($d['zeit'] ?? 0),
             'ziel'    => is_string($d['ziel'] ?? null) ? $d['ziel'] : '',
         ];
+        // Laden ohne Rueckmeldung bis zum Zeitlimit (z. B. WLAN weg): nicht ewig "laeuft" anzeigen
+        if (in_array($z['zustand'], ['start', 'laedt'], true) && time() - $z['zeit'] >= self::FIRMWARE_ZEITLIMIT) {
+            $z['zustand'] = 'fehler';
+            $z['text'] = 'Keine Rückmeldung vom Display (bei ' . $z['prozent'] . ' %)';
+            $z['ziel'] = '';
+        }
         // Auftrag geschickt, aber das Display hat nicht reagiert (keine Meldung "start")
         if ($z['zustand'] === 'angefordert' && time() - $z['zeit'] >= self::FIRMWARE_ANTWORT) {
             $z['zustand'] = 'fehler';
@@ -4240,6 +4246,10 @@ class ESP32P4Display extends IPSModule
                 $this->firmwareZustandSetzen('fertig', 100, 'Version ' . $version . ' installiert', '');
             } elseif ($z['zustand'] === 'fertig') {
                 $this->firmwareZustandSetzen('fehler', 0, 'Neue Firmware nicht übernommen, es läuft Version ' . $version, '');
+            } elseif (in_array($z['zustand'], ['start', 'laedt'], true)) {
+                // Neustart mitten im Download (Absturz/Stromausfall): alte Firmware laeuft weiter
+                $this->firmwareZustandSetzen('fehler', 0, 'Display hat während des Updates neu gestartet (bei '
+                    . $z['prozent'] . ' %), es läuft weiter Version ' . $version, '');
             }
             return;
         }
