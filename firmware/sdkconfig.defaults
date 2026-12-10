@@ -45,3 +45,8 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 # Firmware-Download aus Symcon schlug die Speicheranforderung fehl
 # (assert in sdio_rx_get_buffer) und das Display startete neu (10.12.2026).
 CONFIG_ESP_HOSTED_SDIO_OPTIMIZATION_RX_MAX_SIZE=y
+
+# WLAN- und LWIP-Puffer bevorzugt im PSRAM statt im knappen internen RAM.
+# Beim Firmware-Download aus Symcon sank der freie interne DMA-Speicher von
+# 8,5 KB auf unter 1 KB (größter Block), danach stand das WLAN (10.12.2026).
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

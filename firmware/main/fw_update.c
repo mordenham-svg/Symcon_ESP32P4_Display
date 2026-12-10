@@ -183,7 +183,11 @@ static void update_task(void *arg)
         fehler = "Größe passt nicht";
         goto ende;
     }
-    puf = malloc(PUFFER);
+    /* Puffer im PSRAM: der interne RAM ist knapp und wird vom WLAN gebraucht */
+    puf = heap_caps_malloc(PUFFER, MALLOC_CAP_SPIRAM);
+    if (!puf) {
+        puf = malloc(PUFFER);
+    }
     if (!puf) {
         fehler = "Zu wenig Speicher";
         goto ende;
