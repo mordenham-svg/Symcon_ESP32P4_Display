@@ -44,6 +44,7 @@ typedef struct {
     char    version[33];
     uint8_t sha[32];
     int     groesse;
+    int     teil;     /* Bytes je Abruf (0 = ganze Datei in einem Abruf) */
 } auftrag_t;
 
 static atomic_bool s_belegt;
@@ -128,6 +129,37 @@ static int lesen(esp_http_client_handle_t c, char *puf, int n, int *grund)
     return gelesen > 0 ? gelesen : (*grund < 0 ? -1 : 0);
 }
 
+/* Abruf eines Stücks öffnen: URL + "&ab=<start>&n=<laenge>" (bei a->teil > 0).
+ * Liefert NULL bei Erfolg, sonst einen Fehlertext (ggf. in text). */
+static const char *stueck_oeffnen(esp_http_client_handle_t c, const auftrag_t *a, int ab, int laenge,
+                                  char *text, size_t text_n)
+{
+    char url[URL_MAX + 40];
+    if (a->teil > 0) {
+        snprintf(url, sizeof(url), "%s&ab=%d&n=%d", a->url, ab, laenge);
+    } else {
+        strlcpy(url, a->url, sizeof(url));
+    }
+    esp_http_client_set_url(c, url);
+    if (esp_http_client_open(c, 0) != ESP_OK) {
+        return "Download fehlgeschlagen (keine Verbindung)";
+    }
+    int64_t cl = esp_http_client_fetch_headers(c);
+    int http = esp_http_client_get_status_code(c);
+    if (http != 200) {
+        snprintf(text, text_n, "Download fehlgeschlagen (HTTP %d)", http);
+        return text;
+    }
+    /* Ohne Längenangabe (chunked) laden wir bis zur erwarteten Größe;
+     * die Prüfsumme sichert den Inhalt ab. */
+    if (cl > 0 && cl != laenge) {
+        ESP_LOGE(TAG, "Content-Length %lld bei ab=%d, erwartet %d", (long long)cl, ab, laenge);
+        snprintf(text, text_n, "Größe passt nicht (%lld statt %d Byte)", (long long)cl, laenge);
+        return text;
+    }
+    return NULL;
+}
+
 /* ------------------------------------------------------------------ Task */
 
 static void update_task(void *arg)
@@ -170,25 +202,7 @@ static void update_task(void *arg)
         fehler = "Zu wenig Speicher";
         goto ende;
     }
-    if (esp_http_client_open(c, 0) != ESP_OK) {
-        fehler = "Download fehlgeschlagen (keine Verbindung)";
-        goto ende;
-    }
-    int64_t laenge = esp_http_client_fetch_headers(c);
-    int http = esp_http_client_get_status_code(c);
-    if (http != 200) {
-        snprintf(text, sizeof(text), "Download fehlgeschlagen (HTTP %d)", http);
-        fehler = text;
-        goto ende;
-    }
-    /* Ohne Längenangabe (chunked) laden wir bis zur erwarteten Größe;
-     * die Prüfsumme sichert den Inhalt ab. */
-    if (laenge > 0 && laenge != a->groesse) {
-        ESP_LOGE(TAG, "Content-Length %lld, erwartet %d", (long long)laenge, a->groesse);
-        fehler = "Größe passt nicht";
-        goto ende;
-    }
-    ESP_LOGI(TAG, "Update: %d Byte nach %s", a->groesse, ziel->label);
+    ESP_LOGI(TAG, "Update: %d Byte nach %s, Stücke zu %d Byte", a->groesse, ziel->label, a->teil);
 
     mbedtls_sha256_init(&sha);
     sha_aktiv = true;
@@ -196,9 +210,25 @@ static void update_task(void *arg)
 
     int rest = a->groesse, geladen = 0, letzte_stufe = 0;
     int64_t zuletzt_wach = esp_timer_get_time();
+    int stueck_rest = 0;
+    bool offen = false;
     while (rest > 0) {
+        if (stueck_rest == 0) {
+            /* nächstes Stück holen (bzw. die ganze Datei bei teil = 0) */
+            if (offen) {
+                esp_http_client_close(c);
+                offen = false;
+            }
+            stueck_rest = a->teil > 0 && a->teil < rest ? a->teil : rest;
+            fehler = stueck_oeffnen(c, a, geladen, stueck_rest, text, sizeof(text));
+            if (fehler) {
+                goto ende;
+            }
+            offen = true;
+        }
         int grund = 0;
-        int n = lesen(c, puf, rest < PUFFER ? rest : PUFFER, &grund);
+        int wunsch = stueck_rest < PUFFER ? stueck_rest : PUFFER;
+        int n = lesen(c, puf, wunsch, &grund);
         if (n <= 0) {
             ESP_LOGE(TAG, "Abruf endet bei %d von %d Byte (read %d, errno %d, komplett %d)", geladen, a->groesse,
                      grund, esp_http_client_get_errno(c), esp_http_client_is_complete_data_received(c));
@@ -249,6 +279,7 @@ static void update_task(void *arg)
         }
         rest -= n;
         geladen += n;
+        stueck_rest -= n;
 
         int prozent = (int)((int64_t)geladen * 100 / a->groesse);
         int64_t jetzt = esp_timer_get_time();
@@ -375,6 +406,8 @@ void fw_update_auftrag(const char *json)
     }
     strlcpy(a->version, version->valuestring, sizeof(a->version));
     a->groesse = (int)groesse->valuedouble;
+    const cJSON *teil = cJSON_GetObjectItem(j, "teil");
+    a->teil = cJSON_IsNumber(teil) && teil->valuedouble >= 4096 ? (int)teil->valuedouble : 0;
     ESP_LOGI(TAG, "Auftrag: Version %s, %d Byte%s", a->version, a->groesse, erzwingen ? " (erzwungen)" : "");
 
     if (xTaskCreate(update_task, "fw_update", TASK_STACK, a, 3, NULL) != pdPASS) {

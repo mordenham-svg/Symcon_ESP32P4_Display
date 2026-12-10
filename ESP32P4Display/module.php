@@ -147,6 +147,9 @@ class ESP32P4Display extends IPSModule
     private const FIRMWARE_ZEITLIMIT = 360;
     /** Sekunden, in denen das Display auf einen Auftrag mit "start" antworten muss */
     private const FIRMWARE_ANTWORT = 30;
+    /** Bytes je Abruf beim Firmware-Download (etwa Kamerabild-Groesse) und Obergrenze */
+    private const FIRMWARE_TEIL = 131072;
+    private const FIRMWARE_TEIL_MAX = 262144;
     /** Takt der Warteschlange (ms, 4.2) */
     private const FIRMWARE_TAKT = 10000;
 
@@ -4187,6 +4190,7 @@ class ESP32P4Display extends IPSModule
             'version'   => $datei['version'],
             'groesse'   => $datei['groesse'],
             'sha256'    => strtolower($sha),
+            'teil'      => self::FIRMWARE_TEIL,
             'erzwingen' => $erzwingen,
         ];
         $this->veroeffentlichen('update', (string) json_encode($auftrag, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), false, 0);
@@ -4472,6 +4476,33 @@ class ESP32P4Display extends IPSModule
         if ($groesse === false) {
             $this->SendDebug('Firmware', 'Download: ' . basename($pfad) . ' fehlt', 0);
             $this->hookFehler(404, 'Not Found', 'Keine Firmware für ' . $modell . '.');
+            return;
+        }
+        // Stueckweise (?ab=<start>&n=<laenge>): Grosse WebHook-Antworten kamen im Test
+        // (10.12.) nicht an (nur 62 Byte), Stuecke in Kamerabild-Groesse schon.
+        if (isset($_GET['ab'])) {
+            $ab = max(0, (int) $_GET['ab']);
+            $n = max(1, min(self::FIRMWARE_TEIL_MAX, (int) ($_GET['n'] ?? self::FIRMWARE_TEIL)));
+            if ($ab >= $groesse) {
+                $this->hookFehler(416, 'Range Not Satisfiable', 'Start hinter dem Dateiende.');
+                return;
+            }
+            $n = min($n, (int) $groesse - $ab);
+            $f = @fopen($pfad, 'rb');
+            $stueck = false;
+            if ($f !== false) {
+                if (fseek($f, $ab) === 0) {
+                    $stueck = stream_get_contents($f, $n);
+                }
+                fclose($f);
+            }
+            if (!is_string($stueck) || strlen($stueck) !== $n) {
+                $this->hookFehler(500, 'Internal Server Error', 'Firmware-Datei nicht lesbar.');
+                return;
+            }
+            header('Content-Type: application/octet-stream');
+            header('Cache-Control: no-store');
+            echo $stueck;
             return;
         }
         $this->SendDebug('Firmware', 'Download ' . basename($pfad) . ' (' . $groesse . ' Byte) an '

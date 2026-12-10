@@ -53,6 +53,10 @@ Hinweis (Test 10.12.): Mit QoS 1 aus dem Symcon-Modul kam der Auftrag nicht beim
 - Nach dem Neustart meldet das Display wie immer `hallo` mit der neuen `version` – daran erkennt das Modul den Erfolg endgültig.
 - Fehlertexte (Beispiele): „Update läuft bereits“, „Download fehlgeschlagen (HTTP 403)“, „Größe passt nicht“, „Firmware gehört zu <Display>“ (Projektname-Prüfung wie Webseite, `board_projekt_display`), „Prüfsumme falsch“, „Schreiben in den Flash fehlgeschlagen“, „Keine Update-Partition“.
 
+## 2.3 Stückweiser Download (Ergänzung 10.12.)
+
+Der Auftrag enthält zusätzlich `"teil":131072`. Das Display holt die Datei dann in Stücken: `<pfad>&ab=<start>&n=<laenge>` (jeweils höchstens `teil` Byte, letzter Rest kürzer), jedes Stück als eigener HTTP-Abruf, die Prüfsumme über alles. Grund: Eine 2,5-MB-Antwort des Symcon-WebHooks kam im Test nicht an (nur 62 Byte), Antworten in Kamerabild-Größe schon. Fehlt `teil` (ältere Module), lädt das Display die ganze Datei in einem Abruf. Das Modul begrenzt `n` auf 256 KB.
+
 ## 3. WebHook `?firmware=1&k=<token>`
 
 - Gleicher Schutz wie `?kamera=`/`?cover=`: nur Heimnetz, Token `k` = `kameraToken()` ersetzt das Editor-Passwort.
