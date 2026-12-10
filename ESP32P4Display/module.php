@@ -27,7 +27,7 @@ declare(strict_types=1);
  *   <basis>/status        Display -> Symcon  "online" / "offline" (Last Will)
  *   <basis>/anwesenheit   Display -> Symcon  "1" / "0" (Radar)
  *   <basis>/update        Symcon -> Display  Firmware-Auftrag {"pfad","port","version","groesse","sha256","erzwingen"}
- *                                            (docs/schnittstelle-firmware-update.md 2.1, QoS 1, nicht retained)
+ *                                            (docs/schnittstelle-firmware-update.md 2.1, QoS 0, nicht retained)
  *   <basis>/update/status Display -> Symcon  {"zustand":"laedt","prozent":40,"text":".."} (2.2)
  */
 class ESP32P4Display extends IPSModule
@@ -145,6 +145,8 @@ class ESP32P4Display extends IPSModule
     private const FIRMWARE_MAGIC = 0xABCD5432;
     /** Zeitueberschreitung je Display in der Warteschlange bzw. fuer "Update laeuft" (s, 4.2) */
     private const FIRMWARE_ZEITLIMIT = 360;
+    /** Sekunden, in denen das Display auf einen Auftrag mit "start" antworten muss */
+    private const FIRMWARE_ANTWORT = 30;
     /** Takt der Warteschlange (ms, 4.2) */
     private const FIRMWARE_TAKT = 10000;
 
@@ -4079,13 +4081,20 @@ class ESP32P4Display extends IPSModule
         if (!is_array($d)) {
             $d = [];
         }
-        return [
+        $z = [
             'zustand' => is_string($d['zustand'] ?? null) ? $d['zustand'] : '',
             'prozent' => max(0, min(100, (int) ($d['prozent'] ?? 0))),
             'text'    => is_string($d['text'] ?? null) ? $d['text'] : '',
             'zeit'    => (int) ($d['zeit'] ?? 0),
             'ziel'    => is_string($d['ziel'] ?? null) ? $d['ziel'] : '',
         ];
+        // Auftrag geschickt, aber das Display hat nicht reagiert (keine Meldung "start")
+        if ($z['zustand'] === 'angefordert' && time() - $z['zeit'] >= self::FIRMWARE_ANTWORT) {
+            $z['zustand'] = 'fehler';
+            $z['text'] = 'Das Display hat nicht auf den Auftrag geantwortet';
+            $z['ziel'] = '';
+        }
+        return $z;
     }
 
     /** Zustand merken (Attribut) und in der Variable "FirmwareUpdate" anzeigen (4.3). */
@@ -4108,6 +4117,9 @@ class ESP32P4Display extends IPSModule
     /** Laeuft gerade ein Update (start/laedt, letzte Meldung juenger als das Zeitlimit)? */
     private function firmwareLaeuft(array $z): bool
     {
+        if (($z['zustand'] ?? '') === 'angefordert') {
+            return time() - (int) ($z['zeit'] ?? 0) < self::FIRMWARE_ANTWORT;
+        }
         return in_array($z['zustand'] ?? '', ['start', 'laedt'], true)
             && time() - (int) ($z['zeit'] ?? 0) < self::FIRMWARE_ZEITLIMIT;
     }
@@ -4131,7 +4143,7 @@ class ESP32P4Display extends IPSModule
         return $ok;
     }
 
-    /** Pruefungen aus 4.1 und Auftrag <topic>/update (2.1, QoS 1, nicht retained). */
+    /** Pruefungen aus 4.1 und Auftrag <topic>/update (2.1, QoS 0, nicht retained). */
     private function firmwareAuftrag(bool $erzwingen, string &$text): bool
     {
         if (!(bool) $this->GetValue('Online')) {
@@ -4177,8 +4189,8 @@ class ESP32P4Display extends IPSModule
             'sha256'    => strtolower($sha),
             'erzwingen' => $erzwingen,
         ];
-        $this->veroeffentlichen('update', (string) json_encode($auftrag, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), false, 1);
-        $this->firmwareZustandSetzen('start', 0, 'Update auf Version ' . $datei['version'] . ' angefordert', $datei['version']);
+        $this->veroeffentlichen('update', (string) json_encode($auftrag, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), false, 0);
+        $this->firmwareZustandSetzen('angefordert', 0, 'Update auf Version ' . $datei['version'] . ' angefordert', $datei['version']);
         $text = 'Update auf Version ' . $datei['version'] . ' an das Display geschickt';
         return true;
     }

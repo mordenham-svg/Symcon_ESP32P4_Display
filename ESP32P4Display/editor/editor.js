@@ -3877,14 +3877,14 @@ function firmwareRender() {
     const datei = fwDateiZu(d.modell);
     const online = d.online !== false;
     const zust = String(d.zustand || '');
-    const laeuft = zust === 'start' || zust === 'laedt' || fwBelegt.has(d.id);
+    const laeuft = zust === 'angefordert' || zust === 'start' || zust === 'laedt' || fwBelegt.has(d.id);
     const neu = !!(datei && datei.version && datei.version !== d.version);
     if (neu && online && !laeuft) offen++;
     const prozent = grenze(ganz(d.prozent, 0), 0, 100);
     const zustand = el('div', { class: 'fw-zustand' + (zust === 'fehler' ? ' fehler' : zust === 'fertig' ? ' fertig' : '') },
       el('span', { text: (online ? (String(d.text || '') || '–') : 'offline' + (d.text ? ' · ' + d.text : ''))
         + (zust === 'laedt' ? ` (${prozent} %)` : '') }),
-      zust === 'laedt' || zust === 'start'
+      zust === 'laedt' || zust === 'start' || zust === 'angefordert'
         ? el('div', { class: 'fw-balken', title: prozent + ' %' }, el('div', { class: 'fw-balken-fuell', style: { width: prozent + '%' } }))
         : null);
     let titel = '';

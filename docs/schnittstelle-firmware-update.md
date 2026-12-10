@@ -28,7 +28,9 @@ Verbindlicher Vertrag zwischen Display-Modul (`ESP32P4Display/module.php`, `form
 
 Basis-Topic wie bisher `<topic>` (Eigenschaft `Topic`, z. B. `wanddisplay/display1`).
 
-### 2.1 Symcon → Display: `<topic>/update` (QoS 1, **nicht** retained)
+### 2.1 Symcon → Display: `<topic>/update` (QoS 0, **nicht** retained)
+
+Hinweis (Test 10.12.): Mit QoS 1 aus dem Symcon-Modul kam der Auftrag nicht beim Display an, daher QoS 0 wie alle anderen Nachrichten. Das Modul merkt sich den Auftrag als `angefordert`; meldet das Display binnen 30 s kein `start`, gilt das Update als fehlgeschlagen („Das Display hat nicht auf den Auftrag geantwortet“).
 
 ```json
 {"pfad":"/hook/p4display_12345?firmware=1&k=<token>","port":3777,
