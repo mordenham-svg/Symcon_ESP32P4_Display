@@ -26,6 +26,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "mbedtls/sha256.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -188,8 +189,19 @@ static void update_task(void *arg)
         goto ende;
     }
 
-    status("start", 0, "Firmware wird geladen …");
+    status("start", 0, "Speicher wird vorbereitet …");
     anzeige("Firmware-Update …");
+
+    /* Ganze Zielpartition VOR dem Download löschen (dauert einige Sekunden).
+     * Würde wie bisher während des Empfangs sektorweise gelöscht, staut sich
+     * beim Funkchip (C6, esp_hosted) so viel an, dass der SDIO-Treiber keinen
+     * Puffer mehr bekommt und das Display neu startet (Test 10.12., bei 40/80 %). */
+    if (esp_ota_begin(ziel, a->groesse, &ota) != ESP_OK) {
+        ota = 0;
+        fehler = "Update konnte nicht gestartet werden";
+        goto ende;
+    }
+    status("start", 0, "Firmware wird geladen …");
 
     esp_http_client_config_t cfg = {
         .url = a->url,
@@ -238,7 +250,7 @@ static void update_task(void *arg)
             fehler = text;
             goto ende;
         }
-        if (!ota) {
+        if (geladen == 0) {
             /* Kopf prüfen: richtige Firmware für dieses Display? (wie web.c) */
             size_t off = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
             if (n < (int)(off + sizeof(esp_app_desc_t)) || (uint8_t)puf[0] != ESP_IMAGE_HEADER_MAGIC) {
@@ -266,11 +278,6 @@ static void update_task(void *arg)
                 ESP_LOGW(TAG, "Version in der Datei %.32s, erwartet %s", neu->version, a->version);
             }
             ESP_LOGI(TAG, "neue Version %.32s (%.16s %.16s)", neu->version, neu->date, neu->time);
-            if (esp_ota_begin(ziel, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) {
-                ota = 0;
-                fehler = "Update konnte nicht gestartet werden";
-                goto ende;
-            }
         }
         mbedtls_sha256_update(&sha, (const unsigned char *)puf, n);
         if (esp_ota_write(ota, puf, n) != ESP_OK) {
@@ -287,6 +294,9 @@ static void update_task(void *arg)
         if (neue_stufe) {
             /* höchstens alle 10 % melden; 100 % meldet "fertig" */
             letzte_stufe = prozent / 10;
+            ESP_LOGI(TAG, "%d %%: interner Speicher frei %u, größter Block %u", prozent,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
             if (prozent < 100) {
                 status("laedt", prozent, "Firmware wird geladen …");
             }
