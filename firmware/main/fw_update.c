@@ -33,7 +33,7 @@
 static const char *TAG = "fw_update";
 
 #define PUFFER          4096
-#define HTTP_TIMEOUT_MS 15000
+#define HTTP_TIMEOUT_MS 20000
 #define TASK_STACK      8192
 #define URL_MAX         256
 #define GROESSE_MIN     (64 * 1024)
@@ -106,20 +106,26 @@ static bool hex_lesen(const char *hex, uint8_t *out)
 }
 
 /* Liest bis n Byte oder Ende der Übertragung; liefert Anzahl oder -1 */
-static int lesen(esp_http_client_handle_t c, char *puf, int n)
+/* Liest bis zu n Byte. Zeitüberschreitungen (EAGAIN) werden einige Male
+ * wiederholt; *grund bekommt den letzten Rückgabewert von esp_http_client_read
+ * für die Fehlermeldung. */
+static int lesen(esp_http_client_handle_t c, char *puf, int n, int *grund)
 {
-    int gelesen = 0;
+    int gelesen = 0, versuche = 0;
     while (gelesen < n) {
         int r = esp_http_client_read(c, puf + gelesen, n - gelesen);
-        if (r < 0) {
-            return -1;
+        *grund = r;
+        if (r == -ESP_ERR_HTTP_EAGAIN && ++versuche <= 4) {
+            ESP_LOGW(TAG, "Abruf: Zeitüberschreitung, neuer Versuch %d", versuche);
+            continue;
         }
-        if (r == 0) {
+        if (r <= 0) {
             break;
         }
+        versuche = 0;
         gelesen += r;
     }
-    return gelesen;
+    return gelesen > 0 ? gelesen : (*grund < 0 ? -1 : 0);
 }
 
 /* ------------------------------------------------------------------ Task */
@@ -189,9 +195,15 @@ static void update_task(void *arg)
     int rest = a->groesse, geladen = 0, letzte_stufe = 0;
     int64_t zuletzt_wach = esp_timer_get_time();
     while (rest > 0) {
-        int n = lesen(c, puf, rest < PUFFER ? rest : PUFFER);
+        int grund = 0;
+        int n = lesen(c, puf, rest < PUFFER ? rest : PUFFER, &grund);
         if (n <= 0) {
-            fehler = "Download abgebrochen";
+            ESP_LOGE(TAG, "Abruf endet bei %d von %d Byte (read %d, errno %d, komplett %d)", geladen, a->groesse,
+                     grund, esp_http_client_get_errno(c), esp_http_client_is_complete_data_received(c));
+            snprintf(text, sizeof(text), "Download abgebrochen bei %d von %d KB (%s %d)", geladen / 1024,
+                     a->groesse / 1024, grund == 0 ? "Verbindung beendet" : "Fehler", grund == 0
+                     ? esp_http_client_get_errno(c) : grund);
+            fehler = text;
             goto ende;
         }
         if (!ota) {
