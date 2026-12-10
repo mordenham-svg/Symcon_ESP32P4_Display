@@ -181,7 +181,9 @@ static void update_task(void *arg)
         fehler = text;
         goto ende;
     }
-    if (laenge != a->groesse) {
+    /* Ohne Längenangabe (chunked) laden wir bis zur erwarteten Größe;
+     * die Prüfsumme sichert den Inhalt ab. */
+    if (laenge > 0 && laenge != a->groesse) {
         ESP_LOGE(TAG, "Content-Length %lld, erwartet %d", (long long)laenge, a->groesse);
         fehler = "Größe passt nicht";
         goto ende;

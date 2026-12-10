@@ -4476,11 +4476,17 @@ class ESP32P4Display extends IPSModule
         }
         $this->SendDebug('Firmware', 'Download ' . basename($pfad) . ' (' . $groesse . ' Byte) an '
             . (string) ($_SERVER['REMOTE_ADDR'] ?? ''), 0);
+        $inhalt = @file_get_contents($pfad);
+        if (!is_string($inhalt) || strlen($inhalt) !== (int) $groesse) {
+            $this->hookFehler(500, 'Internal Server Error', 'Firmware-Datei nicht lesbar.');
+            return;
+        }
+        // Wie beim Kamerabild per echo ausgeben: Der Symcon-WebHook setzt die
+        // Laenge selbst. readfile() und ein eigener Content-Length-Kopf lieferten
+        // im Test (10.12.) die richtige Laenge, aber keinen Inhalt.
         header('Content-Type: application/octet-stream');
-        header('Content-Length: ' . $groesse);
         header('Cache-Control: no-store');
-        // in Bloecken ausgeben, nicht komplett in den Speicher laden
-        readfile($pfad);
+        echo $inhalt;
     }
 
     /** GET ?api=firmware (4.5): Ordner, Dateien und alle Displays dieses Moduls. */

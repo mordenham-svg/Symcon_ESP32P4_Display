@@ -57,7 +57,7 @@ Hinweis (Test 10.12.): Mit QoS 1 aus dem Symcon-Modul kam der Auftrag nicht beim
 
 - Gleicher Schutz wie `?kamera=`/`?cover=`: nur Heimnetz, Token `k` = `kameraToken()` ersetzt das Editor-Passwort.
 - Liefert die Datei passend zum **gemeldeten** Modell dieser Instanz (aus `hallo`; ersatzweise Eigenschaft `Displaytyp`) mit `Content-Type: application/octet-stream` und `Content-Length`. Fehlt die Datei → 404.
-- Große Datei in Blöcken ausgeben (`readfile` bzw. fopen/fread/echo), nicht komplett in den Speicher laden, falls Symcon das zulässt; sonst `file_get_contents` (≈ 2,5 MB ist vertretbar).
+- Ausgabe mit `echo file_get_contents(…)` wie beim Kamerabild, **ohne** eigenen `Content-Length`-Kopf (setzt der Symcon-WebHook selbst). Test 10.12.: `readfile()` mit eigenem `Content-Length` lieferte die Länge, aber keinen Inhalt.
 
 ## 4. Modul `ESP32P4Display`
 
